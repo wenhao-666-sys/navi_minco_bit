@@ -21,10 +21,13 @@ import rclpy
 from rclpy.clock import Clock, ClockType
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from rm_interfaces.msg import GimbalCmd
 from std_msgs.msg import String
 
 
-# 只开放公共包已有的 14 个裁判输入，不开放任意控制话题。
+# 14 个裁判输入；视觉测试另走独立话题，不开放任意控制话题。
+VISION_TOPIC = '/qyg/input/vision_target'
 MESSAGES = {
     'GameStatus': ('0x0001', '比赛状态', 'game_status', 1.0),
     'GameResult': ('0x0002', '比赛结果', 'game_result', 0.0),
@@ -102,8 +105,11 @@ class TestPanel(Node):
                                      countdown=False, updated_at=time.monotonic(),
                                      next_at=0.0, last_sent=None)
             self.publishers_by_message[name] = self.create_publisher(cls, topic, 10)
+        self.vision = dict(enabled=False, reference_valid=False, next_at=0.0, last_sent=None)
+        self.vision_pub = self.create_publisher(GimbalCmd, VISION_TOPIC, qos_profile_sensor_data)
         self.create_subscription(String, '/qyg/decision/status', self.receive_feedback, 10)
-        self.create_timer(0.05, self.tick, clock=Clock(clock_type=ClockType.STEADY_TIME))
+        # 100 Hz 调度覆盖面板最高 50 Hz；各消息仍按自己的截止时刻发布。
+        self.create_timer(0.01, self.tick, clock=Clock(clock_type=ClockType.STEADY_TIME))
 
     def event(self, text):
         self.events.insert(0, dict(time=time.strftime('%H:%M:%S'), text=text))
@@ -143,7 +149,20 @@ class TestPanel(Node):
         if body.get('operation') == 'stop_all':
             for group in self.groups.values():
                 group['enabled'] = False
+            self.vision['enabled'] = False
             self.event('已停止全部周期测试数据；决策将按输入超时规则处理')
+            return
+        if body.get('operation') == 'vision':
+            state = body.get('state')
+            if state not in ('valid', 'invalid', 'stop'):
+                raise ValueError('视觉状态必须为 valid、invalid 或 stop')
+            self.vision['enabled'] = state != 'stop'
+            if state != 'stop':
+                now = time.monotonic()
+                self.vision.update(reference_valid=state == 'valid', next_at=now + 0.05)
+                self.send_vision(now)
+            self.event('视觉测试：' + {'valid': '目标参考有效', 'invalid': '目标参考无效',
+                                      'stop': '停止发送'}[state])
             return
         name = body.get('message')
         if name not in self.groups:
@@ -174,6 +193,14 @@ class TestPanel(Node):
         self.send(name, now)
         self.event(('周期发送 ' if operation == 'start' else '发送一次 ') + name)
 
+    def send_vision(self, now):
+        message = GimbalCmd()
+        message.header.stamp = self.get_clock().now().to_msg()
+        message.reference_valid = self.vision['reference_valid']
+        # 其他控制字段保持默认值，仅发布到隔离测试话题。
+        self.vision_pub.publish(message)
+        self.vision['last_sent'] = now
+
     def tick(self):
         with self.lock:
             for _ in range(16):
@@ -192,14 +219,20 @@ class TestPanel(Node):
                     done.set()
             now = time.monotonic()
             if now - self.browser_seen > 3.0:
-                if any(g['enabled'] for g in self.groups.values()):
+                if any(g['enabled'] for g in self.groups.values()) or self.vision['enabled']:
                     self.event('页面已失联超过 3 秒，停止周期测试数据')
                 for group in self.groups.values():
                     group['enabled'] = False
+                self.vision['enabled'] = False
             for name, group in self.groups.items():
                 if group['enabled'] and now >= group['next_at']:
                     self.send(name, now)
-                    group['next_at'] = now + 1.0 / group['rate_hz']
+                    period = 1.0 / group['rate_hz']
+                    # 沿原时间表推进，跳过错过的周期，不集中补发旧数据。
+                    group['next_at'] += (int((now - group['next_at']) / period) + 1) * period
+            if self.vision['enabled'] and now >= self.vision['next_at']:
+                self.send_vision(now)
+                self.vision['next_at'] += (int((now - self.vision['next_at']) / 0.05) + 1) * 0.05
 
     def snapshot(self):
         with self.lock:
@@ -214,7 +247,10 @@ class TestPanel(Node):
                     if kind in ('uint64', 'int64'):
                         value['values'][field] = str(value['values'][field])
                 groups[name] = value
-            return dict(groups=groups, feedback=copy.deepcopy(self.feedback),
+            vision = dict(enabled=self.vision['enabled'], reference_valid=self.vision['reference_valid'],
+                          topic=VISION_TOPIC, rate_hz=20,
+                          last_sent_age_sec=None if self.vision['last_sent'] is None else now - self.vision['last_sent'])
+            return dict(groups=groups, vision=vision, feedback=copy.deepcopy(self.feedback),
                         feedback_age_sec=None if self.feedback_at is None else now - self.feedback_at,
                         events=list(self.events), ros_ok=rclpy.ok())
 

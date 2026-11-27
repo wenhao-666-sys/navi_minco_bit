@@ -16,6 +16,8 @@
 #include <rm_interfaces/msg/gimbal_cmd.hpp>
 #include <std_msgs/msg/string.hpp>
 
+namespace BT { class TreeNode; }
+
 namespace QygBT
 {
 class RosInterface : public rclcpp::Node
@@ -27,7 +29,9 @@ public:
 
   explicit RosInterface(const BT::Blackboard::Ptr & blackboard);
   bool gameReady();
-  BT::NodeStatus navigateCenter();
+  BT::NodeStatus navigateToGoal(geometry_msgs::msg::PoseStamped goal,
+    const BT::TreeNode * owner, const std::string & task, bool configured);
+  void haltNavigation(const BT::TreeNode * owner);
   void cancelNavigation();
   bool navigationPending() const;
   void publishStatus();
@@ -48,6 +52,10 @@ private:
   bool cancel_requested_{false};
   bool cancel_sent_{false};
   bool navigation_attempted_{false};
+  // 只有当前拥有者能 halt 自己的目标；实际取消完成前不交接目标。
+  const BT::TreeNode * navigation_owner_{nullptr};
+  geometry_msgs::msg::PoseStamped navigation_goal_;
+  std::string navigation_task_;
   uint64_t goal_generation_{0};
   double distance_remaining_{-1.0};
   SteadyClock::time_point last_status_publish_{};

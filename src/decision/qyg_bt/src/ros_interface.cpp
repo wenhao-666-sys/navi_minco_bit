@@ -58,8 +58,12 @@ RosInterface::RosInterface(const BT::Blackboard::Ptr & blackboard)
   blackboard_->set("target_valid", false);
   blackboard_->set("vision_received", false);
   blackboard_->set("vision_received_at", SteadyClock::time_point{});
+  // 固定任务目标与当前执行目标分开，其他导航不能覆盖中心点输入。
+  blackboard_->set("center_goal", center_goal);
+  blackboard_->set("center_goal_configured", goal_configured);
   blackboard_->set("nav_goal", center_goal);
   blackboard_->set("goal_configured", goal_configured);
+  blackboard_->set("goal_reached", false);
   blackboard_->set("center_reached", false);
   blackboard_->set("navigation_state", std::string("IDLE"));
   setTask("WAITING_INPUT", "等待比赛状态消息");
@@ -78,6 +82,7 @@ RosInterface::RosInterface(const BT::Blackboard::Ptr & blackboard)
       }
       // 非比赛阶段重置本轮完成/失败锁存；取消中的旧目标仍必须等到终态。
       if (msg->game_progress != qyg_interfaces::msg::GameStatus::RUNNING) {
+        blackboard_->set("goal_reached", false);
         blackboard_->set("center_reached", false);
         navigation_attempted_ = false;
       }
@@ -115,7 +120,7 @@ bool RosInterface::gameReady()
   const double age = std::chrono::duration<double>(SteadyClock::now() -
     blackboard_->get<SteadyClock::time_point>("game_status_received_at")).count();
   if (age > game_timeout_sec_) {
-    setTask("WAITING_INPUT", "比赛状态消息已超时，暂停中心点任务并请求取消自身导航目标");
+    setTask("WAITING_INPUT", "比赛状态消息已超时，暂停导航任务并请求取消自身目标");
     return false;
   }
   const auto game = blackboard_->get<qyg_interfaces::msg::GameStatus>("game_status");
@@ -136,40 +141,83 @@ bool RosInterface::gameReady()
   return true;
 }
 
-BT::NodeStatus RosInterface::navigateCenter()
+BT::NodeStatus RosInterface::navigateToGoal(geometry_msgs::msg::PoseStamped goal,
+  const BT::TreeNode * owner, const std::string & task, bool configured)
 {
+  if (configured) {
+    auto & q = goal.pose.orientation;
+    const double norm = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    if (!owner || task.empty() || goal.header.frame_id.empty() ||
+      !std::isfinite(goal.pose.position.x) || !std::isfinite(goal.pose.position.y) ||
+      !std::isfinite(goal.pose.position.z) || !std::isfinite(norm) || norm < 1e-12)
+    {
+      cancelNavigation();
+      setTask(navigationPending() ? "WAITING_CANCEL" : "NAV_FAILED",
+        "导航位姿缺失或无效：需要坐标系、有限坐标及非零有限四元数；不发送替代目标");
+      return navigationPending() ? BT::NodeStatus::RUNNING : BT::NodeStatus::FAILURE;
+    }
+    q.x /= norm;
+    q.y /= norm;
+    q.z /= norm;
+    q.w /= norm;
+  }
+  // 时间戳不是目标身份；发送时统一填写当前 ROS 时间。
+  const bool changed = navigation_owner_ != owner || navigation_task_ != task ||
+    navigation_goal_.header.frame_id != goal.header.frame_id ||
+    navigation_goal_.pose != goal.pose ||
+    blackboard_->get<bool>("goal_configured") != configured;
   if (navigationPending()) {
+    if (changed || !configured) {
+      cancelNavigation();
+      // 改目标后又改回原目标，也必须在旧请求结束后重新执行。
+      navigation_attempted_ = false;
+    }
     if (cancel_requested_) {
       setTask("WAITING_CANCEL", "等待上一导航目标取消或结束，不发送重叠目标");
       requestCancel();
     } else {
-      setTask("GO_CENTER", goal_response_pending_ ? "已发送中心点目标，等待 Nav2 接受" :
-        "Nav2 正在执行中心点导航");
+      setTask(task == "center" ? "GO_CENTER" : "NAVIGATING",
+        "任务 " + task + (goal_response_pending_ ? "：等待 Nav2 接受目标" : "：正在导航"));
     }
     return BT::NodeStatus::RUNNING;
   }
-  if (blackboard_->get<bool>("center_reached")) {
-    setTask("AT_CENTER", "Nav2 确认已到达中心目标；尚不代表裁判系统确认占领");
+  if (changed) {
+    // 只有旧目标进入终态后才能交接；同时使旧目标的迟到回调失效。
+    ++goal_generation_;
+    navigation_owner_ = owner;
+    navigation_goal_ = goal;
+    navigation_task_ = task;
+    navigation_attempted_ = false;
+    distance_remaining_ = -1.0;
+    blackboard_->set("nav_goal", goal);
+    blackboard_->set("goal_configured", configured);
+    blackboard_->set("goal_reached", false);
+    blackboard_->set("center_reached", false);
+    blackboard_->set("navigation_state", std::string("IDLE"));
+  }
+  if (!configured) {
+    setTask("WAITING_GOAL", "任务 " + task + "：等待行为树目标配置有效");
+    return BT::NodeStatus::RUNNING;
+  }
+  if (blackboard_->get<bool>("goal_reached")) {
+    setTask(task == "center" ? "AT_CENTER" : "AT_GOAL",
+      "Nav2 确认已到达任务 " + task + " 的目标；不代表裁判系统确认占领或补给完成");
     return BT::NodeStatus::SUCCESS;
   }
   if (navigation_attempted_) {
-    setTask("NAV_FAILED", "导航失败、被拒绝或被取消，本轮不自动重复发送；重新准备后可再开始");
+    setTask("NAV_FAILED", "任务 " + task + " 的导航失败、被拒绝或外部取消；相同请求不自动重试");
     return BT::NodeStatus::FAILURE;
   }
-  if (!blackboard_->get<bool>("goal_configured")) {
-    setTask("WAITING_GOAL", "中心点尚未配置；建图后填写 config/center.yaml 并重启决策");
-    return BT::NodeStatus::RUNNING;
-  }
   if (!nav_client_->action_server_is_ready()) {
-    setTask("WAITING_NAV2", "中心点已配置，等待 navigate_to_pose Action 服务就绪");
+    setTask("WAITING_NAV2", "任务 " + task + "：等待 navigate_to_pose Action 服务就绪");
     return BT::NodeStatus::RUNNING;
   }
 
-  Navigation::Goal goal;
-  goal.pose = blackboard_->get<geometry_msgs::msg::PoseStamped>("nav_goal");
-  goal.pose.header.stamp = now();
+  Navigation::Goal request;
+  request.pose = goal;
+  request.pose.header.stamp = now();
   // 使用 Nav2 自己的导航树；不把上层决策 XML 作为 Nav2 的 behavior_tree 参数。
-  goal.behavior_tree = "";
+  request.behavior_tree = "";
   navigation_attempted_ = true;
   goal_response_pending_ = true;
   cancel_requested_ = false;
@@ -177,7 +225,7 @@ BT::NodeStatus RosInterface::navigateCenter()
   distance_remaining_ = -1.0;
   const auto generation = ++goal_generation_;
   blackboard_->set("navigation_state", std::string("SENDING"));
-  setTask("GO_CENTER", "发送本轮中心点目标");
+  setTask(task == "center" ? "GO_CENTER" : "NAVIGATING", "发送任务 " + task + " 的导航目标");
   rclcpp_action::Client<Navigation>::SendGoalOptions options;
   options.goal_response_callback = [this, generation](GoalHandle::SharedPtr handle) {
     if (generation != goal_generation_) {
@@ -218,19 +266,32 @@ BT::NodeStatus RosInterface::navigateCenter()
     if (canceled) {
       blackboard_->set("navigation_state", std::string("CANCELED"));
     } else if (result.code == rclcpp_action::ResultCode::SUCCEEDED) {
-      blackboard_->set("center_reached", true);
+      blackboard_->set("goal_reached", true);
+      blackboard_->set("center_reached", navigation_task_ == "center");
       blackboard_->set("navigation_state", std::string("SUCCEEDED"));
     } else {
       blackboard_->set("navigation_state", std::string("FAILED"));
     }
   };
   try {
-    nav_client_->async_send_goal(goal, options);
+    nav_client_->async_send_goal(request, options);
   } catch (const std::exception &) {
     goal_response_pending_ = false;
     blackboard_->set("navigation_state", std::string("SEND_ERROR"));
   }
   return BT::NodeStatus::RUNNING;
+}
+
+void RosInterface::haltNavigation(const BT::TreeNode * owner)
+{
+  if (navigation_owner_ != owner) {
+    return;
+  }
+  cancelNavigation();
+  // 主动 halt 允许同一节点稍后重新进入；真实失败仍保持锁存。
+  navigation_attempted_ = false;
+  blackboard_->set("goal_reached", false);
+  blackboard_->set("center_reached", false);
 }
 
 bool RosInterface::navigationPending() const
@@ -276,7 +337,7 @@ void RosInterface::publishStatus()
   last_status_publish_ = current;
   const bool received = blackboard_->get<bool>("game_status_received");
   const bool goal_configured = blackboard_->get<bool>("goal_configured");
-  const auto center_goal = blackboard_->get<geometry_msgs::msg::PoseStamped>("nav_goal");
+  const auto nav_goal = blackboard_->get<geometry_msgs::msg::PoseStamped>("nav_goal");
   const auto game = blackboard_->get<qyg_interfaces::msg::GameStatus>("game_status");
   std::ostringstream json;
   json << std::setprecision(10) << "{\"schema_version\":1,\"task\":"
@@ -286,13 +347,16 @@ void RosInterface::publishStatus()
        << ",\"action_name\":" << jsonString(action_name_)
        << ",\"nav_server_ready\":" << (nav_client_->action_server_is_ready() ? "true" : "false")
        << ",\"goal_configured\":" << (goal_configured ? "true" : "false")
+       << ",\"goal_reached\":" << (blackboard_->get<bool>("goal_reached") ? "true" : "false")
        << ",\"center_reached\":" << (blackboard_->get<bool>("center_reached") ? "true" : "false")
        << ",\"goal\":";
   if (goal_configured) {
-    json << "{\"x\":" << center_goal.pose.position.x << ",\"y\":" << center_goal.pose.position.y
-         << ",\"yaw_deg\":" << 360.0 * std::atan2(center_goal.pose.orientation.z,
-           center_goal.pose.orientation.w) / 3.14159265358979323846
-         << ",\"frame_id\":" << jsonString(center_goal.header.frame_id) << '}';
+    const auto & q = nav_goal.pose.orientation;
+    const double yaw = std::atan2(2.0 * (q.w * q.z + q.x * q.y),
+      1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+    json << "{\"x\":" << nav_goal.pose.position.x << ",\"y\":" << nav_goal.pose.position.y
+         << ",\"yaw_deg\":" << yaw * 180.0 / 3.14159265358979323846
+         << ",\"frame_id\":" << jsonString(nav_goal.header.frame_id) << '}';
   } else {
     json << "null";
   }

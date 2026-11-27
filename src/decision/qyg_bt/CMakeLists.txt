@@ -19,7 +19,7 @@ add_executable(qyg_bt_node
   src/main.cpp
   src/bt_manager.cpp
   src/ros_interface.cpp
-  src/action/navigate_center.cpp
+  src/action/navigate_to_goal.cpp
   src/condition/game_ready.cpp
   src/condition/has_valid_target.cpp
   src/condition/is_low_hp.cpp

@@ -2,7 +2,9 @@
   <BehaviorTree ID="CenterMission">
     <ReactiveSequence name="比赛中前往中心点">
       <GameReady name="比赛状态已收到且有效并已开赛"/>
-      <NavigateCenter name="等待目标及导航就绪后前往中心点"/>
+      <NavigateToGoal name="等待目标及导航就绪后前往中心点"
+                      goal="{center_goal}" goal_configured="{center_goal_configured}"
+                      task="center"/>
     </ReactiveSequence>
   </BehaviorTree>
 </root>

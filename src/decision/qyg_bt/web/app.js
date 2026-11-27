@@ -1,6 +1,6 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const tasks = {WAITING_INPUT:'等待比赛数据',WAITING_GAME:'等待比赛开始',STOPPED:'比赛任务已停止',WAITING_GOAL:'等待中心点配置',WAITING_NAV2:'等待导航就绪',WAITING_CANCEL:'等待上一目标结束',GO_CENTER:'正在前往中心点',AT_CENTER:'已到达中心目标',NAV_FAILED:'导航未完成'};
+const tasks = {WAITING_INPUT:'等待比赛数据',WAITING_GAME:'等待比赛开始',STOPPED:'比赛任务已停止',WAITING_GOAL:'等待目标配置',WAITING_NAV2:'等待导航就绪',WAITING_CANCEL:'等待上一目标结束',GO_CENTER:'正在前往中心点',AT_CENTER:'已到达中心目标',NAVIGATING:'正在执行导航任务',AT_GOAL:'已到达任务目标',NAV_FAILED:'导航未完成'};
 const phases = ['未开始','准备阶段','十五秒自检','五秒倒计时','比赛中','结算中'];
 const hints = {game_type:'4 = RMUL 3V3；5 = 步兵对抗',game_progress:'0 未开始 / 1 准备 / 2 自检 / 3 倒计时 / 4 比赛中 / 5 结算',stage_remain_time:'当前阶段剩余时间，单位秒',sync_time_stamp:'官方 NTP 同步 UNIX 时间；测试未提供时保留 0',current_hp:'当前血量',maximum_hp:'血量上限',shooter_barrel_cooling_value:'每秒热量冷却值',shooter_barrel_heat_limit:'热量上限，不是当前热量',chassis_power_limit:'底盘功率上限',bullet_speed_limit:'射击初速度上限',shooter_17mm_barrel_heat:'17mm 当前热量',shooter_42mm_barrel_heat:'42mm 当前热量',buffer_energy:'缓冲能量，J',projectile_allowance_17mm:'允许发弹量，不是弹仓实际余弹',damage_difference:'有符号：己方总伤害减对方总伤害',angle:'测速模块朝向，度，正北为 0',initial_speed:'实际发射初速度，m/s',launching_frequency:'射频，Hz',hit_position_x:'装甲检测面局部坐标，mm',hit_position_y:'装甲检测面局部坐标，mm',cooling_buff:'额外冷却直接值，不是百分比'};
 let schema = {}, token = '', state = null;
@@ -62,6 +62,10 @@ async function quick(phase){
   $('messageType').value='GameStatus';await refresh();renderFields();
   notice('已周期发送 '+phases[phase]+' 状态。界面只注入输入，任务由行为树选择。');
 }
+async function vision(state){
+  await request({operation:'vision',state});await refresh();
+  notice(state==='stop'?'已停止视觉测试发送；这与持续发送 false 不同。':'已周期发送目标参考'+(state==='valid'?'有效':'无效')+'，请确认决策使用测试话题。');
+}
 function display(data){
   $('connection').textContent=data.ros_ok?'本地 ROS 后端在线':'ROS 后端离线';$('connection').className='badge '+(data.ros_ok?'online':'offline');
   const f=data.feedback, fresh=f&&data.feedback_age_sec<=2;
@@ -72,12 +76,15 @@ function display(data){
   $('receivedPhase').textContent=game?(phases[game.game_progress]||String(game.game_progress)):'—';
   $('receivedTime').textContent=game?game.stage_remain_time+' s':'—';
   $('inputAge').textContent=f&&Number.isFinite(f.game_age_sec)?f.game_age_sec.toFixed(1)+' s':'—';
-  $('goal').textContent=f?(f.goal_configured&&f.goal?`(${f.goal.x}, ${f.goal.y}) · ${f.goal.yaw_deg}° · ${f.goal.frame_id}`:'中心点尚未配置'):'等待决策反馈';
-  $('goalNote').textContent=f&&f.goal_configured?'目标来自启动配置；等待真实 Nav2 执行反馈。':'尚未建图时保持 center_goal_configured=false，不会向 (0,0) 下发目标。';
+  $('goal').textContent=f?(f.goal_configured&&f.goal?`(${f.goal.x}, ${f.goal.y}) · ${f.goal.yaw_deg}° · ${f.goal.frame_id}`:'导航目标尚未配置'):'等待决策反馈';
+  $('goalNote').textContent=f&&f.goal_configured?'目标来自行为树黑板；等待真实 Nav2 执行反馈。':'导航目标尚未就绪，不会自动向默认原点下发目标。';
   $('action').textContent=f?f.action_name:'navigate_to_pose';$('navReady').textContent=f?(f.nav_server_ready?'已就绪':'尚未就绪'):'未知';
   $('navState').textContent=f?f.navigation_state:'—';$('distance').textContent=f&&Number.isFinite(f.distance_remaining)?f.distance_remaining.toFixed(2)+' m':'—';
   const group=data.groups[selected()];
   if(group){$('publishState').textContent=(group.enabled?'周期发送中 · '+group.rate_hz+' Hz':'周期未启用')+(group.last_sent_age_sec===null?'':' · 上次发送 '+group.last_sent_age_sec.toFixed(1)+' s 前');$('publishState').className='badge '+(group.enabled?'online':'');}
+  const v=data.vision;
+  $('visionState').textContent=v?(v.enabled?`发送中 · ${v.rate_hz} Hz · reference_valid=${v.reference_valid}`:'周期未启用')+(v.last_sent_age_sec===null?'':` · 上次发送 ${v.last_sent_age_sec.toFixed(1)} s 前`):'等待视觉测试状态';
+  $('visionState').className='badge '+(v&&v.enabled?'online':'');
   $('eventList').replaceChildren();
   for(const event of data.events){const li=document.createElement('li'),time=document.createElement('time');time.textContent=event.time;li.append(time,document.createTextNode(event.text));$('eventList').append(li);}
   if(!data.events.length){const li=document.createElement('li');li.textContent='等待第一条发送或决策记录…';$('eventList').append(li);}
@@ -93,6 +100,7 @@ async function init(){
   $('sendOnce').onclick=handle(()=>publish('once'));$('sendLoop').onclick=handle(()=>publish('start'));$('stopOne').onclick=handle(()=>publish('stop'));
   $('prepare').onclick=handle(()=>quick(1));$('start').onclick=handle(()=>quick(4));$('finish').onclick=handle(()=>quick(5));
   $('stopAll').onclick=handle(async()=>{await request({operation:'stop_all'});await refresh();notice('已停止全部周期测试输入。');});
+  $('visionValid').onclick=handle(()=>vision('valid'));$('visionInvalid').onclick=handle(()=>vision('invalid'));$('visionStop').onclick=handle(()=>vision('stop'));
   $('fields').onsubmit=event=>event.preventDefault();
   notice('未建图也可先验证数据接收和等待原因。页面不会自动启动任何消息发布。');
   async function poll(){try{await refresh();}catch(error){$('connection').textContent='后端连接中断';$('connection').className='badge offline';notice(error.message,true);}setTimeout(poll,500);}

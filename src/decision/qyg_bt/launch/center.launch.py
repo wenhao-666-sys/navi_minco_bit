@@ -14,10 +14,14 @@ def generate_launch_description():
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         DeclareLaunchArgument('use_web', default_value='true'),
         DeclareLaunchArgument('web_port', default_value='2351'),
+        DeclareLaunchArgument('vision_topic', default_value='/armor_solver/cmd_gimbal',
+                             description='视觉输入；Web 测试时设为 /qyg/input/vision_target'),
         Node(package='qyg_bt', executable='qyg_bt_node', name='qyg_bt_node',
-             output='screen', parameters=[LaunchConfiguration('params_file'),
-                                         {'use_sim_time': ParameterValue(
-                                             LaunchConfiguration('use_sim_time'), value_type=bool)}]),
+             output='screen',
+             remappings=[('/armor_solver/cmd_gimbal', LaunchConfiguration('vision_topic'))],
+             parameters=[LaunchConfiguration('params_file'),
+                         {'use_sim_time': ParameterValue(
+                             LaunchConfiguration('use_sim_time'), value_type=bool)}]),
         Node(package='qyg_bt', executable='decision_web.py', name='qyg_test_web',
              output='screen', condition=IfCondition(LaunchConfiguration('use_web')),
              arguments=['--port', LaunchConfiguration('web_port')]),
