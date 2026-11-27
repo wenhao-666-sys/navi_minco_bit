@@ -2,7 +2,7 @@
 
 #include <ament_index_cpp/get_package_share_directory.hpp>
 
-#include "qyg_bt/action/navigate_center.hpp"
+#include "qyg_bt/action/navigate_to_goal.hpp"
 #include "qyg_bt/condition/game_ready.hpp"
 #include "qyg_bt/condition/has_valid_target.hpp"
 #include "qyg_bt/condition/is_low_hp.hpp"
@@ -19,10 +19,18 @@ BTManager::BTManager(const BT::Blackboard::Ptr & blackboard,
     [interface](const std::string & name, const BT::NodeConfiguration & config) {
       return std::make_unique<GameReady>(name, config, interface);
     });
-  factory_.registerBuilder<NavigateCenter>("NavigateCenter",
+  const BT::NodeBuilder navigation_builder =
     [interface](const std::string & name, const BT::NodeConfiguration & config) {
-      return std::make_unique<NavigateCenter>(name, config, interface);
-    });
+      return std::make_unique<NavigateToGoal>(name, config, interface);
+    };
+  factory_.registerBuilder<NavigateToGoal>("NavigateToGoal", navigation_builder);
+  // 兼容旧 XML 的 NavigateCenter 名称，仍复用同一份动作实现。
+  auto center_ports = NavigateToGoal::providedPorts();
+  center_ports.at("goal").setDefaultValue("{center_goal}");
+  center_ports.at("goal_configured").setDefaultValue("{center_goal_configured}");
+  center_ports.at("task").setDefaultValue("center");
+  factory_.registerBuilder(BT::CreateManifest<NavigateToGoal>("NavigateCenter", center_ports),
+    navigation_builder);
   const auto tree_path = interface->declare_parameter<std::string>("tree_xml",
     ament_index_cpp::get_package_share_directory("qyg_bt") + "/tree/center.xml");
   tree_ = factory_.createTreeFromFile(tree_path, blackboard);

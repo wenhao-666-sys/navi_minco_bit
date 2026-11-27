@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  来源：仓库根目录 222.md。仅为单棵主树的 XML 结构草案。
+  多数叶子节点尚未实现/注册，不能直接作为当前运行入口加载。
+  本次只新增此文件，不修改 center.xml、节点实现、注册或启动配置。
+
+  Parallel 在同一 tick 中按顺序更新输入、选择任务、发布状态，不表示另建线程。
+  KeepRunningUntilFailure + ForceSuccess 使三个分支每周期继续执行，
+  避免任务 RUNNING 阻断状态发布，或一次 SUCCESS 导致后续周期不再更新。
+  输入刷新节点应非阻塞地校验缓存；缺失/过期需写明无效状态，不能保留旧有效标志。
+  所有取消/停止动作均需等待相应反馈；取消请求送出不等于底盘已经停稳。
+  Hold/Wait 类动作在需要持续维持状态时返回 RUNNING；
+  高优先级停止动作执行异常时仍应保持接管并报告，不可跌落到低优先级运动。
+  有界恢复/调整次数应按任务维护，不能因重新 tick 而重置为无限次。
+-->
+<root main_tree_to_execute="QygSentryMain">
+  <BehaviorTree ID="QygSentryMain">
+    <Parallel name="输入维护_任务选择_状态发布" success_threshold="3" failure_threshold="1">
+
+      <KeepRunningUntilFailure name="每周期维护输入">
+        <ForceSuccess>
+          <RefreshDecisionInputs name="刷新比赛_血量供电_RFID_场地_视觉_导航与实际速度"/>
+        </ForceSuccess>
+      </KeepRunningUntilFailure>
+
+      <KeepRunningUntilFailure name="每周期重新检查任务优先级">
+        <ForceSuccess>
+          <ReactiveFallback name="从上到下选择唯一运动任务">
+
+            <ReactiveSequence name="优先级1_比赛结束">
+              <IsMatchFinished name="比赛已结束"/>
+              <StopAndFinishMatch name="取消自身目标_等待停止_结束本轮任务"/>
+            </ReactiveSequence>
+
+            <ReactiveSequence name="优先级2_尚未开赛">
+              <IsMatchNotStarted name="比赛尚未开始"/>
+              <WaitForMatchStart name="待机_不发送导航目标"/>
+            </ReactiveSequence>
+
+            <ReactiveSequence name="优先级3_输入或运动权限异常">
+              <HasBlockingInputOrMotionFault name="必要输入缺失过期_或明确不允许运动"/>
+              <StopAndWaitForValidInputs name="取消相关运动_等待恢复_报告原因"/>
+            </ReactiveSequence>
+
+            <ReactiveSequence name="优先级4_战亡等待复活">
+              <IsRobotDead name="有效本机血量为0"/>
+              <StopAndWaitForRevival name="停止普通任务_等待实际复活反馈"/>
+            </ReactiveSequence>
+
+            <!-- 补给需求需要锁存，含复活回补给，不能刚超过100血就清除。
+                 补给流程失败后保持此分支，避免跌落到中心点任务。 -->
+            <ReactiveSequence name="优先级5_复活回补给或低血补给">
+              <IsSupplyMissionRequired name="尚需复活回补给_或存在已锁存的低血补给需求"/>
+              <Fallback name="完成补给或保持失败状态">
+                <Sequence name="补给任务闭环">
+                  <MaintainSupplyMission name="锁存补给任务与进入原因"/>
+                  <CancelNavigationAndWaitResult name="结束旧导航并等待终态"/>
+                  <NavigateToGoal name="前往己方补给区"
+                                  goal="{supply_goal}"
+                                  goal_configured="{supply_goal_configured}"
+                                  task="supply"/>
+                  <WaitForSupplyRfid name="确认新鲜的己方补给区RFID"/>
+                  <WaitForSupplyRecovery name="核对血量实际恢复与复活回补给条件"/>
+                  <ClearSupplyMission name="满足退出条件后清除补给需求"/>
+                </Sequence>
+                <HoldSupplyFailure name="补给失败_停止尝试并报告_不执行低优先级任务"/>
+              </Fallback>
+            </ReactiveSequence>
+
+            <!-- 接管条件包含锁存状态，不能因一帧无目标就立即返回中心点导航。 -->
+            <ReactiveSequence name="优先级6_视觉停车接管">
+              <NeedsVisionStop name="视觉正在接管_或发现新鲜有效目标"/>
+              <Fallback name="视觉接管流程或保持异常状态">
+                <Sequence name="暂停并等待接管释放">
+                  <SaveUnfinishedMission name="保存尚未完成的任务与目标"/>
+                  <CancelNavigationAndWaitStop name="等待导航终态与实际停稳"/>
+                  <ReactiveFallback name="保持或释放视觉接管">
+                    <ReactiveSequence name="视觉断流">
+                      <IsVisionInputStale name="视觉输入缺失或超时"/>
+                      <HoldForVisionInput name="按输入异常保持停车并报告"/>
+                    </ReactiveSequence>
+                    <ReactiveSequence name="目标持续有效">
+                      <HasFreshVisionTarget name="收到新鲜有效目标"/>
+                      <HoldForVisionTarget name="保持停车_视觉与电控自行完成射击"/>
+                    </ReactiveSequence>
+                    <ReactiveSequence name="目标确认丢失">
+                      <IsVisionLossConfirmed name="新鲜无目标持续满足退出条件"/>
+                      <ReleaseVisionStop name="释放接管_允许后续恢复未完成任务"/>
+                    </ReactiveSequence>
+                    <HoldForVisionLossConfirmation name="目标短暂无效_保持停车等待确认"/>
+                  </ReactiveFallback>
+                </Sequence>
+                <HoldVisionStopFailure name="接管流程异常_保持停止并报告"/>
+              </Fallback>
+            </ReactiveSequence>
+
+            <Sequence name="优先级7_中心控制区任务">
+              <!-- 一次初始导航，加一次恢复后的导航；最终失败保持报告。
+                   两个导航实例复用同一动作，使用同一中心点位姿。 -->
+              <Fallback name="中心点导航及有限恢复">
+                <NavigateToGoal name="前往中心点"
+                                goal="{center_goal}"
+                                goal_configured="{center_goal_configured}"
+                                task="center"/>
+                <Sequence name="一次恢复后重新前往中心点">
+                  <RecoverCenterNavigation name="执行一次有界导航恢复"/>
+                  <NavigateToGoal name="恢复后前往中心点"
+                                  goal="{center_goal}"
+                                  goal_configured="{center_goal_configured}"
+                                  task="center"/>
+                </Sequence>
+                <HoldCenterNavigationFailure name="导航最终失败_停止并报告"/>
+              </Fallback>
+
+              <!-- 每周期检查RFID和归属，不能只在到达时检查一次。
+                   检测到卡不等于取得控制权，导航成功也不等于已经入区。 -->
+              <ReactiveFallback name="中心区域入区确认与持续守点">
+                <ReactiveSequence name="到点但尚未确认入区">
+                  <IsCentralRfidMissing name="未检测到有效中央控制区RFID"/>
+                  <Fallback name="有限调整或保持未入区报告">
+                    <ConfirmCentralEntryBounded name="标记未确认入区_有限调整位置并核验"/>
+                    <HoldCentralEntryFailure name="入区确认失败_停止调整并报告"/>
+                  </Fallback>
+                </ReactiveSequence>
+                <ReactiveSequence name="己方已取得中央控制权">
+                  <IsCentralControlledByAlly name="场地事件确认中央控制区归己方"/>
+                  <HoldCentralControl name="持续守点_监测激活状态_血量与视觉"/>
+                </ReactiveSequence>
+                <HoldCentralActivationAndWaitControl name="保持有效入区_等待己方取得控制权"/>
+              </ReactiveFallback>
+            </Sequence>
+
+          </ReactiveFallback>
+        </ForceSuccess>
+      </KeepRunningUntilFailure>
+
+      <KeepRunningUntilFailure name="每周期发布实际状态">
+        <ForceSuccess>
+          <PublishDecisionStatus name="发布任务原因_数据有效性_运动状态_到点入区与控制结果"/>
+        </ForceSuccess>
+      </KeepRunningUntilFailure>
+
+    </Parallel>
+  </BehaviorTree>
+</root>

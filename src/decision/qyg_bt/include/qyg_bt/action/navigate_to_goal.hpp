@@ -5,16 +5,17 @@
 
 namespace QygBT
 {
-class NavigateCenter : public BT::StatefulActionNode
+class NavigateToGoal : public BT::StatefulActionNode
 {
 public:
-  NavigateCenter(const std::string & name, const BT::NodeConfiguration & config,
+  NavigateToGoal(const std::string & name, const BT::NodeConfiguration & config,
     const std::shared_ptr<RosInterface> & interface);
-  static BT::PortsList providedPorts() { return {}; }
+  static BT::PortsList providedPorts();
   BT::NodeStatus onStart() override;
   BT::NodeStatus onRunning() override;
   void onHalted() override;
 private:
+  BT::NodeStatus tickNavigation();
   std::shared_ptr<RosInterface> interface_;
 };
 }  // namespace QygBT

@@ -8,6 +8,8 @@ import urllib.request
 
 import qyg_interfaces.msg as interfaces
 import rclpy
+from rclpy.qos import qos_profile_sensor_data
+from rm_interfaces.msg import GimbalCmd
 from std_msgs.msg import String
 
 
@@ -54,6 +56,13 @@ def main():
         subscriptions.append(node.create_subscription(
             getattr(interfaces, name), spec['topic'],
             lambda msg, name=name: received[name].append(msg), 100))
+    vision_received = []
+    subscriptions.append(node.create_subscription(
+        GimbalCmd, '/qyg/input/vision_target', vision_received.append, qos_profile_sensor_data))
+    robot_receive_times = []
+    subscriptions.append(node.create_subscription(
+        interfaces.RobotStatus, schema['RobotStatus']['topic'],
+        lambda msg: robot_receive_times.append(time.monotonic()), 100))
 
     def spin_until(condition, timeout=4, heartbeat=True):
         deadline = time.monotonic() + timeout
@@ -115,6 +124,47 @@ def main():
         post(dict(operation='stop_all'), expected=403, authenticated=False)
         print('PASS: integer bounds, bool/int distinction, complete fields, event mode and POST token')
 
+        spin_until(lambda: node.count_publishers('/qyg/input/vision_target') > 0)
+        assert not get('/api/state')['vision']['enabled']
+        post(dict(operation='vision', state='valid'))
+        spin_until(lambda: len(vision_received) >= 3 and vision_received[-1].reference_valid)
+        assert all(not msg.fire_advice for msg in vision_received)
+        assert get('/api/state')['vision']['topic'] == '/qyg/input/vision_target'
+        post(dict(operation='vision', state='invalid'))
+        spin_until(lambda: not vision_received[-1].reference_valid)
+        post(dict(operation='vision', state='unknown'), expected=400)
+        post(dict(operation='vision', state='valid'), expected=403, authenticated=False)
+        post(dict(operation='vision', state='stop'))
+        assert not get('/api/state')['vision']['enabled']
+        # 排空停止前可能在途的消息，再检查停止后未继续周期发送。
+        end = time.monotonic() + 0.3
+        while time.monotonic() < end:
+            rclpy.spin_once(node, timeout_sec=0.05)
+        stopped_count = len(vision_received)
+        end = time.monotonic() + 0.3
+        while time.monotonic() < end:
+            rclpy.spin_once(node, timeout_sec=0.05)
+        assert len(vision_received) == stopped_count
+        post(dict(operation='vision', state='valid'))
+        post(dict(operation='stop_all'))
+        assert not get('/api/state')['vision']['enabled']
+        print('PASS: visual true/false periodic messages, no fire advice, explicit stop, stop-all and validation')
+
+        robot_receive_times.clear()
+        vision_received.clear()
+        get('/api/state')
+        post(dict(operation='start', message='RobotStatus', values=values_by_name['RobotStatus'], rate_hz=50))
+        post(dict(operation='vision', state='valid'))
+        deadline = time.monotonic() + 3.0
+        spin_until(lambda: time.monotonic() >= deadline, timeout=4)
+        post(dict(operation='stop', message='RobotStatus'))
+        post(dict(operation='vision', state='stop'))
+        assert len(robot_receive_times) > 1
+        observed_hz = (len(robot_receive_times) - 1) / (robot_receive_times[-1] - robot_receive_times[0])
+        assert 42 <= observed_hz <= 58, ('50 Hz scheduling regression', observed_hz)
+        assert 48 <= len(vision_received) <= 72, ('20 Hz vision rate changed', len(vision_received))
+        print(f'PASS: RobotStatus requested 50 Hz, observed {observed_hz:.1f} Hz; vision remains about 20 Hz')
+
         get('/api/state')
         countdown = dict(values_by_name['GameStatus'], stage_remain_time=3, sync_time_stamp='0')
         post(dict(operation='start', message='GameStatus', values=countdown, rate_hz=10, countdown=True))
@@ -134,10 +184,13 @@ def main():
 
         get('/api/state')
         post(dict(operation='start', message='GameStatus', values=countdown, rate_hz=1))
+        post(dict(operation='vision', state='valid'))
         deadline = time.monotonic() + 3.5
         while time.monotonic() < deadline:
             rclpy.spin_once(node, timeout_sec=0.05)
-        assert not get('/api/state')['groups']['GameStatus']['enabled']
+        expired = get('/api/state')
+        assert not expired['groups']['GameStatus']['enabled']
+        assert not expired['vision']['enabled']
         print('PASS: browser heartbeat expiry stops periodic input')
     finally:
         post(dict(operation='stop_all'))
