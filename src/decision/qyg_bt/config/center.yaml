@@ -1,0 +1,13 @@
+qyg_bt_node:
+  ros__parameters:
+    game_status_topic: /qyg/input/game_status
+    decision_status_topic: /qyg/decision/status
+    navigate_action: navigate_to_pose
+    game_timeout_sec: 3.0
+    # 用户通过 RViz /clicked_point 提供的中心点附近调试位置；修改后重启决策。
+    center_goal_configured: true
+    map_frame: map
+    center_x: 6.57854700088501
+    center_y: 4.342596530914307
+    # Publish Point 不提供朝向，暂保留原有 0 度（map 的 +X 方向）。
+    center_yaw_deg: 0.0

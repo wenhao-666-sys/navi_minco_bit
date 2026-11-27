@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>QYG · 哨兵决策工作台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="#"><b>Q</b><span>QYG<span class="muted">SENTRY LAB</span></span></a>
+    <div class="nav-title">本地开发工作台</div>
+    <a class="nav active" href="#mission">01 <span>中心点任务</span></a>
+    <a class="nav" href="#inputs">02 <span>裁判数据注入</span></a>
+    <a class="nav" href="#events">03 <span>实际反馈记录</span></a>
+    <div class="sidebar-note"><span class="dot"></span> 直接连接 ROS 2<p>手动构造输入消息，观察真实决策反馈。页面不运行虚拟裁判规则。</p></div>
+  </aside>
+  <main>
+    <header><div><div class="eyebrow">QYG / DECISION WORKBENCH</div><h1>让第一条决策跑起来。</h1><p>比赛开始 → 检查中心点配置 → 等待导航就绪 → 前往中心点</p></div><span id="connection" class="badge">正在连接本地后端</span></header>
+    <div id="notice" class="notice" role="status">正在读取消息接口…</div>
+    <section id="mission" class="mission-grid">
+      <article class="panel mission"><div class="panel-title"><h2>决策实际反馈</h2><span id="feedbackAge" class="subtle">尚未收到</span></div><div class="eyebrow">CURRENT TASK</div><div id="task" class="task">等待决策节点</div><p id="reason" class="reason">启动 qyg_bt 后，这里显示节点实际发布的任务与选择原因。</p><div class="flow"><span>比赛状态</span><i>→</i><span>中心点</span><i>→</i><span>Nav2</span><i>→</i><span>到达</span></div><div class="facts"><div><small>决策收到的比赛阶段</small><strong id="receivedPhase">—</strong></div><div><small>决策收到的剩余时间</small><strong id="receivedTime">—</strong></div><div><small>比赛输入距上次接收</small><strong id="inputAge">—</strong></div></div></article>
+      <article class="panel"><div class="panel-title"><h2>中心点与导航</h2><span class="tag">配置来自决策</span></div><div class="goal-placeholder"><div class="target-symbol">＋</div><strong id="goal">等待决策反馈</strong><p id="goalNote">尚未建图时保持 center_goal_configured=false，不会向 (0,0) 下发目标。</p></div><dl><div><dt>Action 服务</dt><dd id="action">navigate_to_pose</dd></div><div><dt>服务就绪</dt><dd id="navReady">未知</dd></div><div><dt>导航执行状态</dt><dd id="navState">—</dd></div><div><dt>反馈剩余距离</dt><dd id="distance">—</dd></div></dl><p class="subtle">导航成功表示到达目标，不等于裁判系统确认占领。</p></article>
+    </section>
+    <section class="panel quick"><div><h2>比赛状态快捷发送</h2><p>发布 GameStatus 到 /qyg/input/game_status。每秒 1 次，其他输入不自动启动。</p></div><div class="buttons"><button id="prepare" class="secondary">准备阶段</button><button id="start" class="primary">开始比赛</button><button id="finish" class="secondary">比赛结束</button><button id="stopAll" class="danger">停止全部周期数据</button></div></section>
+    <section id="inputs" class="panel"><div class="panel-title"><div><h2>裁判输入消息</h2><p>现有 14 种消息均可编辑。当前中心点行为树只读取 GameStatus。</p></div><span id="publishState" class="badge">未发送</span></div><div class="editor-grid"><div><label for="messageType">选择消息</label><select id="messageType"></select><div id="messageInfo" class="message-info"></div><label for="rate">周期频率 / Hz</label><input id="rate" type="number" min="0.2" max="50" step="0.1" value="1"><label class="check"><input id="countdown" type="checkbox" checked>GameStatus 剩余时间自动递减</label><p class="subtle">页面关闭或失联超过 3 秒，后端停止周期发送。停止 GameStatus 后，决策按配置的超时停止任务。</p><div class="buttons vertical"><button id="sendOnce" class="secondary">发送一次</button><button id="sendLoop" class="primary">应用字段并周期发送</button><button id="stopOne" class="secondary">停止当前消息周期发送</button><button id="loadValues" class="text-button">载入后端当前字段值</button></div></div><div><div id="helpers" class="helpers"></div><form id="fields" class="fields" autocomplete="off"></form><div id="constantInfo" class="subtle constants"></div></div></div></section>
+    <section id="events" class="panel"><div class="panel-title"><h2>发送与决策记录</h2><span class="subtle">发送记录不代表决策已经接收</span></div><ol id="eventList" class="events"><li>等待第一条记录…</li></ol></section>
+    <footer>QYG SENTRY LAB <span>本地 ROS 输入注入 · 独立决策反馈 · 无串口改动</span></footer>
+  </main>
+</body>
+</html>
