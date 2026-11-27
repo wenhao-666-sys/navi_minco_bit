@@ -1,0 +1,8 @@
+<root main_tree_to_execute="CenterMission">
+  <BehaviorTree ID="CenterMission">
+    <ReactiveSequence name="比赛中前往中心点">
+      <GameReady name="比赛状态已收到且有效并已开赛"/>
+      <NavigateCenter name="等待目标及导航就绪后前往中心点"/>
+    </ReactiveSequence>
+  </BehaviorTree>
+</root>

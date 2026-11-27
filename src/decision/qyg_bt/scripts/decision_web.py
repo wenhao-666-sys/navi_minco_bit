@@ -1,0 +1,310 @@
+#!/usr/bin/python3
+"""Local ROS input panel: publishes official messages, never simulates referee rules."""
+
+import argparse
+import copy
+import hmac
+import json
+import math
+import queue
+import re
+import secrets
+import signal
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import qyg_interfaces.msg as interfaces
+import rclpy
+from rclpy.clock import Clock, ClockType
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.node import Node
+from std_msgs.msg import String
+
+
+# 只开放公共包已有的 14 个裁判输入，不开放任意控制话题。
+MESSAGES = {
+    'GameStatus': ('0x0001', '比赛状态', 'game_status', 1.0),
+    'GameResult': ('0x0002', '比赛结果', 'game_result', 0.0),
+    'GameRobotHp': ('0x0003', '队伍血量与局势', 'game_robot_hp', 3.0),
+    'FieldEvent': ('0x0101', '场地事件', 'field_event', 1.0),
+    'RefereeWarning': ('0x0104', '裁判警告', 'referee_warning', 1.0),
+    'RobotStatus': ('0x0201', '本机性能状态', 'robot_status', 10.0),
+    'PowerHeatData': ('0x0202', '缓冲能量与热量', 'power_heat_data', 10.0),
+    'RobotPosition': ('0x0203', '官方本机位置', 'robot_position', 1.0),
+    'RobotBuff': ('0x0204', '本机增益', 'robot_buff', 3.0),
+    'RobotHurt': ('0x0206', '伤害事件', 'robot_hurt', 0.0),
+    'ShootData': ('0x0207', '实际射击事件', 'shoot_data', 0.0),
+    'ProjectileAllowance': ('0x0208', '发弹量与金币', 'projectile_allowance', 10.0),
+    'RfidStatus': ('0x0209', '本机 RFID', 'rfid_status', 3.0),
+    'GroundRobotPosition': ('0x020B', '己方机器人位置', 'ground_robot_position', 1.0),
+}
+
+
+def validate_values(fields, values):
+    if not isinstance(values, dict) or set(values) != set(fields):
+        raise ValueError('必须完整填写所选消息的字段，且不能加入其他字段')
+    result = {}
+    for name, kind in fields.items():
+        value = values[name]
+        if kind == 'boolean':
+            if type(value) is not bool:
+                raise ValueError(name + ' 必须是布尔值')
+        elif kind in ('float', 'double'):
+            if type(value) not in (int, float, str):
+                raise ValueError(name + ' 必须是数值')
+            value = float(value)
+            if not math.isfinite(value) or (kind == 'float' and abs(value) > 3.4028234663852886e38):
+                raise ValueError(name + ' 超出浮点数范围')
+        else:
+            match = re.fullmatch(r'(u?)int(8|16|32|64)', kind)
+            if not match:
+                raise ValueError('当前面板不支持字段类型 ' + kind)
+            if type(value) is bool or not re.fullmatch(r'-?[0-9]+', str(value)):
+                raise ValueError(name + ' 必须是整数')
+            value = int(value)
+            unsigned, bits = bool(match[1]), int(match[2])
+            minimum = 0 if unsigned else -(2 ** (bits - 1))
+            maximum = 2 ** bits - 1 if unsigned else 2 ** (bits - 1) - 1
+            if not minimum <= value <= maximum:
+                raise ValueError(name + ' 超出 ' + kind + ' 范围')
+        result[name] = value
+    return result
+
+
+class TestPanel(Node):
+    def __init__(self):
+        super().__init__('qyg_test_web')
+        self.lock = threading.RLock()
+        self.jobs = queue.Queue()
+        self.schema = {}
+        self.groups = {}
+        self.publishers_by_message = {}
+        self.feedback = None
+        self.feedback_at = None
+        self.events = []
+        self.browser_seen = time.monotonic()
+        for name, (command, label, suffix, rate) in MESSAGES.items():
+            cls = getattr(interfaces, name)
+            message = cls()
+            fields = message.get_fields_and_field_types()
+            values = {field: getattr(message, field) for field in fields}
+            if name == 'GameStatus':
+                values.update(game_type=4, game_progress=1, stage_remain_time=300)
+            topic = '/qyg/input/' + suffix
+            self.schema[name] = dict(command=command, label=label, topic=topic,
+                                     fields=fields, default_rate=rate,
+                                     constants={k: getattr(cls, k) for k in dir(cls)
+                                                if k.isupper() and type(getattr(cls, k)) is int})
+            self.groups[name] = dict(values=values, enabled=False, rate_hz=rate or 1.0,
+                                     countdown=False, updated_at=time.monotonic(),
+                                     next_at=0.0, last_sent=None)
+            self.publishers_by_message[name] = self.create_publisher(cls, topic, 10)
+        self.create_subscription(String, '/qyg/decision/status', self.receive_feedback, 10)
+        self.create_timer(0.05, self.tick, clock=Clock(clock_type=ClockType.STEADY_TIME))
+
+    def event(self, text):
+        self.events.insert(0, dict(time=time.strftime('%H:%M:%S'), text=text))
+        del self.events[40:]
+
+    def receive_feedback(self, message):
+        try:
+            value = json.loads(message.data)
+            if (not isinstance(value, dict) or value.get('schema_version') != 1 or
+                    not isinstance(value.get('task'), str) or not isinstance(value.get('reason'), str)):
+                return
+            with self.lock:
+                previous = self.feedback or {}
+                if (previous.get('task'), previous.get('navigation_state'), previous.get('reason')) != (
+                        value.get('task'), value.get('navigation_state'), value.get('reason')):
+                    self.event('决策：' + value['task'] + ' · ' + value['reason'])
+                self.feedback = value
+                self.feedback_at = time.monotonic()
+        except (ValueError, TypeError):
+            return
+
+    def send(self, name, now):
+        group = self.groups[name]
+        values = dict(group['values'])
+        if name == 'GameStatus' and group['countdown']:
+            values['stage_remain_time'] = max(
+                0, values['stage_remain_time'] - int(now - group['updated_at']))
+        message = getattr(interfaces, name)()
+        for field, value in values.items():
+            setattr(message, field, value)
+        self.publishers_by_message[name].publish(message)
+        group['last_sent'] = now
+
+    def apply(self, body):
+        if not isinstance(body, dict):
+            raise ValueError('请求必须是 JSON 对象')
+        if body.get('operation') == 'stop_all':
+            for group in self.groups.values():
+                group['enabled'] = False
+            self.event('已停止全部周期测试数据；决策将按输入超时规则处理')
+            return
+        name = body.get('message')
+        if name not in self.groups:
+            raise ValueError('未知消息类型')
+        group = self.groups[name]
+        operation = body.get('operation')
+        if operation == 'stop':
+            group['enabled'] = False
+            self.event('停止发送 ' + name)
+            return
+        if operation not in ('once', 'start'):
+            raise ValueError('未知发送操作')
+        values = validate_values(self.schema[name]['fields'], body.get('values'))
+        if type(body.get('rate_hz', 1.0)) not in (int, float):
+            raise ValueError('频率必须是数值')
+        rate = float(body.get('rate_hz', 1.0))
+        if not math.isfinite(rate) or not 0.2 <= rate <= 50:
+            raise ValueError('频率范围为 0.2-50 Hz')
+        countdown = body.get('countdown', False)
+        if type(countdown) is not bool:
+            raise ValueError('倒计时开关必须是布尔值')
+        if operation == 'start' and MESSAGES[name][3] == 0:
+            raise ValueError('该类型是事件消息，请使用发送一次')
+        now = time.monotonic()
+        group.update(values=values, rate_hz=rate, countdown=name == 'GameStatus' and countdown,
+                     updated_at=now, next_at=now + 1.0 / rate,
+                     enabled=operation == 'start')
+        self.send(name, now)
+        self.event(('周期发送 ' if operation == 'start' else '发送一次 ') + name)
+
+    def tick(self):
+        with self.lock:
+            for _ in range(16):
+                try:
+                    body, done, result, deadline = self.jobs.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    if time.monotonic() > deadline:
+                        raise ValueError('请求已过期，未执行')
+                    self.apply(body)
+                    result['ok'] = True
+                except (ValueError, TypeError, OverflowError) as error:
+                    result.update(ok=False, error=str(error))
+                finally:
+                    done.set()
+            now = time.monotonic()
+            if now - self.browser_seen > 3.0:
+                if any(g['enabled'] for g in self.groups.values()):
+                    self.event('页面已失联超过 3 秒，停止周期测试数据')
+                for group in self.groups.values():
+                    group['enabled'] = False
+            for name, group in self.groups.items():
+                if group['enabled'] and now >= group['next_at']:
+                    self.send(name, now)
+                    group['next_at'] = now + 1.0 / group['rate_hz']
+
+    def snapshot(self):
+        with self.lock:
+            now = time.monotonic()
+            self.browser_seen = now
+            groups = {}
+            for name, group in self.groups.items():
+                value = copy.deepcopy(group)
+                value['last_sent_age_sec'] = None if value['last_sent'] is None else now - value['last_sent']
+                # uint64 通过十进制字符串传给 JS，避免超过 2^53 后丢精度。
+                for field, kind in self.schema[name]['fields'].items():
+                    if kind in ('uint64', 'int64'):
+                        value['values'][field] = str(value['values'][field])
+                groups[name] = value
+            return dict(groups=groups, feedback=copy.deepcopy(self.feedback),
+                        feedback_age_sec=None if self.feedback_at is None else now - self.feedback_at,
+                        events=list(self.events), ros_ok=rclpy.ok())
+
+
+def handler_for(panel, assets, token):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def reply(self, status, value, content_type='application/json; charset=utf-8'):
+            data = value if isinstance(value, bytes) else json.dumps(value, ensure_ascii=False).encode()
+            self.send_response(status)
+            self.send_header('Content-Type', content_type)
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def do_GET(self):
+            path = urlsplit(self.path).path
+            if path == '/api/schema':
+                self.reply(200, dict(messages=panel.schema, token=token,
+                                     ros_domain_id=panel.context.get_domain_id()))
+            elif path == '/api/state':
+                self.reply(200, panel.snapshot())
+            elif path in ('/', '/app.js', '/style.css'):
+                name = 'index.html' if path == '/' else path[1:]
+                kind = {'index.html': 'text/html', 'app.js': 'text/javascript', 'style.css': 'text/css'}[name]
+                self.reply(200, (assets / name).read_bytes(), kind + '; charset=utf-8')
+            else:
+                self.reply(404, dict(error='Not found'))
+
+        def do_POST(self):
+            if urlsplit(self.path).path != '/api/publish':
+                self.reply(404, dict(error='Not found'))
+                return
+            if not hmac.compare_digest(self.headers.get('X-QYG-Token', ''), token):
+                self.reply(403, dict(error='页面令牌无效，请刷新页面'))
+                return
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+                if not 0 < length <= 65536:
+                    raise ValueError('请求长度无效')
+                body = json.loads(self.rfile.read(length))
+                done, result = threading.Event(), {}
+                panel.jobs.put((body, done, result, time.monotonic() + 2.5))
+                if not done.wait(3):
+                    self.reply(504, dict(error='ROS 接口响应超时，请查看状态后再操作'))
+                    return
+                self.reply(200 if result.get('ok') else 400, result)
+            except (ValueError, TypeError) as error:
+                self.reply(400, dict(error=str(error)))
+    return Handler
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--host', default='127.0.0.1')
+    parser.add_argument('--port', type=int, default=2351)
+    args, ros_args = parser.parse_known_args()
+    assets = Path(__file__).resolve().parents[1] / 'web'
+    if not assets.is_dir():
+        from ament_index_python.packages import get_package_share_directory
+        assets = Path(get_package_share_directory('qyg_bt')) / 'web'
+    rclpy.init(args=ros_args)
+    panel = TestPanel()
+    executor = SingleThreadedExecutor()
+    executor.add_node(panel)
+    server = ThreadingHTTPServer((args.host, args.port), handler_for(panel, assets, secrets.token_urlsafe(24)))
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    stop = threading.Event()
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    print(f'QYG ROS test panel: http://{args.host}:{server.server_port}', flush=True)
+    try:
+        while rclpy.ok() and not stop.is_set():
+            executor.spin_once(timeout_sec=0.05)
+    finally:
+        server.shutdown()
+        server.server_close()
+        executor.remove_node(panel)
+        panel.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()
