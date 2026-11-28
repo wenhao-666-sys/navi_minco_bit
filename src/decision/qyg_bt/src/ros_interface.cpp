@@ -35,6 +35,9 @@ RosInterface::RosInterface(const BT::Blackboard::Ptr & blackboard)
   const auto status_topic = declare_parameter<std::string>("decision_status_topic", "/qyg/decision/status");
   action_name_ = declare_parameter<std::string>("navigate_action", "navigate_to_pose");
   game_timeout_sec_ = declare_parameter<double>("game_timeout_sec", 3.0);
+  robot_timeout_sec_ = declare_parameter<double>("robot_timeout_sec", 1.0);
+  vision_timeout_sec_ = declare_parameter<double>("vision_timeout_sec", 0.2);
+  const double vision_lost_delay = declare_parameter<double>("vision_lost_delay_sec", 1.0);
   const bool goal_configured = declare_parameter<bool>("center_goal_configured", false);
   geometry_msgs::msg::PoseStamped center_goal;
   center_goal.header.frame_id = declare_parameter<std::string>("map_frame", "map");
@@ -50,17 +53,43 @@ RosInterface::RosInterface(const BT::Blackboard::Ptr & blackboard)
   const double half_yaw = yaw * 3.14159265358979323846 / 360.0;
   center_goal.pose.orientation.z = std::sin(half_yaw);
   center_goal.pose.orientation.w = std::cos(half_yaw);
+  const bool supply_configured = declare_parameter<bool>("supply_goal_configured", false);
+  geometry_msgs::msg::PoseStamped supply_goal;
+  supply_goal.header.frame_id = center_goal.header.frame_id;
+  supply_goal.pose.position.x = declare_parameter<double>("supply_x", 0.0);
+  supply_goal.pose.position.y = declare_parameter<double>("supply_y", 0.0);
+  const auto supply_yaw = declare_parameter<double>("supply_yaw_deg", 0.0);
+  if (!std::isfinite(robot_timeout_sec_) || robot_timeout_sec_ <= 0.0 ||
+    !std::isfinite(vision_timeout_sec_) || vision_timeout_sec_ <= 0.0 ||
+    !std::isfinite(vision_lost_delay) || vision_lost_delay <= 0.0 ||
+    !std::isfinite(supply_goal.pose.position.x) || !std::isfinite(supply_goal.pose.position.y) ||
+    !std::isfinite(supply_yaw))
+  {
+    throw std::invalid_argument("补给目标、血量或视觉消息时效参数无效");
+  }
+  const double supply_half_yaw = supply_yaw * 3.14159265358979323846 / 360.0;
+  supply_goal.pose.orientation.z = std::sin(supply_half_yaw);
+  supply_goal.pose.orientation.w = std::cos(supply_half_yaw);
   blackboard_->set("game_status", qyg_interfaces::msg::GameStatus{});
   blackboard_->set("game_status_received", false);
   blackboard_->set("game_status_received_at", SteadyClock::time_point{});
   blackboard_->set("robot_status", qyg_interfaces::msg::RobotStatus{});
   blackboard_->set("robot_status_received", false);
+  blackboard_->set("robot_status_received_at", SteadyClock::time_point{});
   blackboard_->set("target_valid", false);
   blackboard_->set("vision_received", false);
   blackboard_->set("vision_received_at", SteadyClock::time_point{});
+  blackboard_->set("vision_false_since", SteadyClock::time_point{});
+  blackboard_->set("vision_pause_active", false);
+  blackboard_->set("vision_pause_requested", false);
+  blackboard_->set("vision_timeout_sec", vision_timeout_sec_);
+  blackboard_->set("vision_lost_delay_sec", vision_lost_delay);
   // 固定任务目标与当前执行目标分开，其他导航不能覆盖中心点输入。
   blackboard_->set("center_goal", center_goal);
   blackboard_->set("center_goal_configured", goal_configured);
+  blackboard_->set("supply_goal", supply_goal);
+  blackboard_->set("supply_goal_configured", supply_configured);
+  blackboard_->set("supply_required", false);
   blackboard_->set("nav_goal", center_goal);
   blackboard_->set("goal_configured", goal_configured);
   blackboard_->set("goal_reached", false);
@@ -82,6 +111,10 @@ RosInterface::RosInterface(const BT::Blackboard::Ptr & blackboard)
       }
       // 非比赛阶段重置本轮完成/失败锁存；取消中的旧目标仍必须等到终态。
       if (msg->game_progress != qyg_interfaces::msg::GameStatus::RUNNING) {
+        blackboard_->set("vision_pause_active", false);
+        blackboard_->set("vision_pause_requested", false);
+        blackboard_->set("vision_false_since", SteadyClock::time_point{});
+        blackboard_->set("supply_required", false);
         blackboard_->set("goal_reached", false);
         blackboard_->set("center_reached", false);
         navigation_attempted_ = false;
@@ -92,14 +125,28 @@ RosInterface::RosInterface(const BT::Blackboard::Ptr & blackboard)
     [this](qyg_interfaces::msg::RobotStatus::ConstSharedPtr msg) {
       blackboard_->set("robot_status", *msg);
       blackboard_->set("robot_status_received", true);
+      blackboard_->set("robot_status_received_at", SteadyClock::now());
     });
-  // 仅接收有效目标参考；不读取开火建议，也不在 250Hz 回调中执行导航动作。
+  // 只记录视觉状态和连续 false 时间；不在高频回调中取消/发送导航。
   vision_sub_ = create_subscription<rm_interfaces::msg::GimbalCmd>(
     "/armor_solver/cmd_gimbal", rclcpp::SensorDataQoS(),
     [this](rm_interfaces::msg::GimbalCmd::ConstSharedPtr msg) {
+      const auto received_at = SteadyClock::now();
+      const double gap = std::chrono::duration<double>(received_at -
+        blackboard_->get<SteadyClock::time_point>("vision_received_at")).count();
+      if (msg->reference_valid) {
+        // 锁存瞬时有效目标，避免 true/false 在两个决策 tick 间切换而漏掉暂停。
+        blackboard_->set("vision_pause_requested", true);
+        blackboard_->set("vision_false_since", SteadyClock::time_point{});
+      } else if (!blackboard_->get<bool>("vision_received") ||
+        blackboard_->get<bool>("target_valid") || gap < 0.0 || gap > vision_timeout_sec_ ||
+        blackboard_->get<SteadyClock::time_point>("vision_false_since") == SteadyClock::time_point{})
+      {
+        blackboard_->set("vision_false_since", received_at);
+      }
       blackboard_->set("target_valid", msg->reference_valid);
       blackboard_->set("vision_received", true);
-      blackboard_->set("vision_received_at", SteadyClock::now());
+      blackboard_->set("vision_received_at", received_at);
     });
   RCLCPP_INFO(get_logger(), "Game input: %s; status: %s; action: %s; center configured: %s",
     game_topic.c_str(), status_topic.c_str(), action_name_.c_str(), goal_configured ? "true" : "false");
@@ -139,6 +186,55 @@ bool RosInterface::gameReady()
     return false;
   }
   return true;
+}
+
+bool RosInterface::robotHealthReady()
+{
+  if (!blackboard_->get<bool>("robot_status_received")) {
+    setTask("WAITING_ROBOT", "等待本机血量消息 RobotStatus");
+    return false;
+  }
+  const double age = std::chrono::duration<double>(SteadyClock::now() -
+    blackboard_->get<SteadyClock::time_point>("robot_status_received_at")).count();
+  if (age < 0.0 || age > robot_timeout_sec_) {
+    setTask("WAITING_ROBOT", "本机血量消息已超时，暂停导航并等待新鲜数据");
+    return false;
+  }
+  const auto robot = blackboard_->get<qyg_interfaces::msg::RobotStatus>("robot_status");
+  if (robot.maximum_hp == 0 || robot.current_hp > robot.maximum_hp) {
+    setTask("WAITING_ROBOT", "血量数据无效：需要有效血量上限且当前血量不超过上限");
+    return false;
+  }
+  if (robot.current_hp == 0) {
+    setTask("DEAD", "本机血量为0，取消普通导航并等待存活状态");
+    return false;
+  }
+  return true;
+}
+
+void RosInterface::reportSupplyStatus(bool failed)
+{
+  if (failed) {
+    setTask("SUPPLY_NAV_FAILED", "补给导航失败，保持补给任务并报告；不回退到中心点导航");
+  } else {
+    const auto robot = blackboard_->get<qyg_interfaces::msg::RobotStatus>("robot_status");
+    setTask("WAITING_RECOVERY", "已到达补给目标，等待血量严格超过300：" +
+      std::to_string(robot.current_hp) + "/" + std::to_string(robot.maximum_hp) +
+      "；尚未接入RFID入区确认");
+  }
+}
+
+void RosInterface::reportVisionPause(bool stale, bool target_valid)
+{
+  if (navigationPending()) {
+    setTask("VISION_WAIT_CANCEL", "视觉暂停：等待自身导航目标取消或结束");
+  } else if (stale) {
+    setTask("VISION_TIMEOUT", "视觉消息缺失或超时，保持导航暂停，等待连续新鲜无目标确认");
+  } else if (target_valid) {
+    setTask("VISION_HOLD", "视觉目标有效，保持导航暂停；导航终态不代表已确认底盘停稳");
+  } else {
+    setTask("VISION_LOST_WAIT", "持续收到无目标状态，等待丢失确认时间后恢复任务");
+  }
 }
 
 BT::NodeStatus RosInterface::navigateToGoal(geometry_msgs::msg::PoseStamped goal,
@@ -285,6 +381,10 @@ BT::NodeStatus RosInterface::navigateToGoal(geometry_msgs::msg::PoseStamped goal
 void RosInterface::haltNavigation(const BT::TreeNode * owner)
 {
   if (navigation_owner_ != owner) {
+    return;
+  }
+  // 视觉暂停不重置已经结束的请求，避免到点后反复重发或把失败当成可自动重试。
+  if (blackboard_->get<bool>("vision_pause_active") && !navigationPending()) {
     return;
   }
   cancelNavigation();

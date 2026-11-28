@@ -3,9 +3,12 @@
 #include <ament_index_cpp/get_package_share_directory.hpp>
 
 #include "qyg_bt/action/navigate_to_goal.hpp"
+#include "qyg_bt/action/pause_navigation_for_vision.hpp"
 #include "qyg_bt/condition/game_ready.hpp"
 #include "qyg_bt/condition/has_valid_target.hpp"
-#include "qyg_bt/condition/is_low_hp.hpp"
+#include "qyg_bt/condition/needs_supply.hpp"
+#include "qyg_bt/condition/robot_health_ready.hpp"
+#include "qyg_bt/condition/vision_pause_required.hpp"
 #include "qyg_bt/ros_interface.hpp"
 
 namespace QygBT
@@ -14,7 +17,16 @@ BTManager::BTManager(const BT::Blackboard::Ptr & blackboard,
   const std::shared_ptr<RosInterface> & interface)
 {
   factory_.registerNodeType<HasValidTarget>("HasValidTarget");
-  factory_.registerNodeType<IsLowHp>("IsLowHp");
+  factory_.registerNodeType<VisionPauseRequired>("VisionPauseRequired");
+  factory_.registerBuilder<PauseNavigationForVision>("PauseNavigationForVision",
+    [interface](const std::string & name, const BT::NodeConfiguration & config) {
+      return std::make_unique<PauseNavigationForVision>(name, config, interface);
+    });
+  factory_.registerBuilder<RobotHealthReady>("RobotHealthReady",
+    [interface](const std::string & name, const BT::NodeConfiguration & config) {
+      return std::make_unique<RobotHealthReady>(name, config, interface);
+    });
+  factory_.registerNodeType<NeedsSupply>("NeedsSupply");
   factory_.registerBuilder<GameReady>("GameReady",
     [interface](const std::string & name, const BT::NodeConfiguration & config) {
       return std::make_unique<GameReady>(name, config, interface);

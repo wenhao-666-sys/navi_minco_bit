@@ -29,6 +29,9 @@ public:
 
   explicit RosInterface(const BT::Blackboard::Ptr & blackboard);
   bool gameReady();
+  bool robotHealthReady();
+  void reportSupplyStatus(bool failed);
+  void reportVisionPause(bool stale, bool target_valid);
   BT::NodeStatus navigateToGoal(geometry_msgs::msg::PoseStamped goal,
     const BT::TreeNode * owner, const std::string & task, bool configured);
   void haltNavigation(const BT::TreeNode * owner);
@@ -48,6 +51,8 @@ private:
   GoalHandle::SharedPtr goal_handle_;
   std::string action_name_;
   double game_timeout_sec_;
+  double robot_timeout_sec_;
+  double vision_timeout_sec_;
   bool goal_response_pending_{false};
   bool cancel_requested_{false};
   bool cancel_sent_{false};
