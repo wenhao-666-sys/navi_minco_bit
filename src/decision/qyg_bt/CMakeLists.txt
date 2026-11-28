@@ -20,9 +20,12 @@ add_executable(qyg_bt_node
   src/bt_manager.cpp
   src/ros_interface.cpp
   src/action/navigate_to_goal.cpp
+  src/action/pause_navigation_for_vision.cpp
   src/condition/game_ready.cpp
   src/condition/has_valid_target.cpp
-  src/condition/is_low_hp.cpp
+  src/condition/needs_supply.cpp
+  src/condition/robot_health_ready.cpp
+  src/condition/vision_pause_required.cpp
 )
 target_include_directories(qyg_bt_node PRIVATE include)
 ament_target_dependencies(qyg_bt_node

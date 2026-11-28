@@ -1,10 +1,28 @@
 <root main_tree_to_execute="CenterMission">
   <BehaviorTree ID="CenterMission">
-    <ReactiveSequence name="比赛中前往中心点">
+    <ReactiveSequence name="比赛中低血补给或前往中心点">
       <GameReady name="比赛状态已收到且有效并已开赛"/>
-      <NavigateToGoal name="等待目标及导航就绪后前往中心点"
-                      goal="{center_goal}" goal_configured="{center_goal_configured}"
-                      task="center"/>
+      <RobotHealthReady name="血量消息新鲜有效且本机存活"/>
+      <ReactiveFallback name="补给优先_其次视觉暂停_最后中心点">
+        <ReactiveSequence name="低血返回补给区">
+          <NeedsSupply name="低于100触发_超过300退出"/>
+          <NavigateToGoal name="返回补给区并保持补给任务"
+                          goal="{supply_goal}" goal_configured="{supply_goal_configured}"
+                          task="supply" keep_running="true"/>
+        </ReactiveSequence>
+        <ReactiveSequence name="发现目标暂停导航">
+          <Fallback name="有效目标或继续保持暂停">
+            <HasValidTarget name="发现新鲜有效目标" timeout_sec="{vision_timeout_sec}"/>
+            <VisionPauseRequired name="保持暂停或处理视觉断流" timeout_sec="{vision_timeout_sec}"/>
+          </Fallback>
+          <PauseNavigationForVision name="取消导航_连续无目标1秒后释放"
+                                    timeout_sec="{vision_timeout_sec}"
+                                    lost_delay_sec="{vision_lost_delay_sec}"/>
+        </ReactiveSequence>
+        <NavigateToGoal name="前往中心点并保持中心任务"
+                        goal="{center_goal}" goal_configured="{center_goal_configured}"
+                        task="center" keep_running="true"/>
+      </ReactiveFallback>
     </ReactiveSequence>
   </BehaviorTree>
 </root>

@@ -1,6 +1,6 @@
 # QYG 最小中心点决策与本地 Web
 
-当前功能：收到有效的 RMUL 3V3 比赛中状态后，等待中心点配置与标准 Nav2 Action 就绪，向中心点发送一个导航目标。到达后保持本轮完成状态；不实现巡逻、补给、视觉交战、姿态、资源兑换或占领确认策略。
+当前有两个导航任务：开赛后默认前往中心点；血量低于100时返回补给区，严格超过300退出补给。优先级为补给、视觉暂停、中心点：普通导航遇有效目标时取消，连续新鲜false满1秒且旧目标结束后释放，断流保持暂停；补给不受视觉打断。比赛和血量门控仍保留；补给坐标默认未配置。不实现实际停稳确认、RFID入区、完整复活虚弱、巡逻、姿态或资源兑换，射击仍由视觉与电控负责。
 
 当前 `config/center.yaml` 已使用用户通过 RViz 提供的中心点附近调试位置：map 下 x=6.57854700088501、y=4.342596530914307，并设置 `center_goal_configured=true`；点击点不含朝向，保留 yaw=0°。这是用户选定的导航位置，不代表裁判系统确认的控制区中心。无有效地图或希望只测试等待状态时，将 `center_goal_configured` 设为 false；C++ 内置默认值仍为 false。
 
@@ -11,13 +11,13 @@
 这是软件诊断输出，不是裁判系统原始数据；因此未将它混入 `qyg_interfaces` 的官方裁判消息。
 
 ```text
-Web 后端 → /qyg/input/game_status → ROS 回调 → BT blackboard
-                                                   ↓
-                              GameReady → NavigateToGoal
-                                                   ↓
-                         nav2_msgs/action/NavigateToPose
-                                                   ↓
-              /qyg/decision/status → Web 显示实际状态
+Web / 串口适配层 → GameStatus、RobotStatus → ROS 回调 → BT blackboard
+                                                        ↓
+                             GameReady → RobotHealthReady → 补给或中心点
+                                                        ↓
+                                  nav2_msgs/action/NavigateToPose
+                                                        ↓
+                           /qyg/decision/status → Web 显示实际状态
 ```
 
 ## 文件与当前行为树
@@ -39,19 +39,39 @@ qyg_bt/
 - `main.cpp`：创建共享 blackboard 和 ROS 接口，保持 100 ms 行为树 tick、单线程 executor，以及退出时取消自身导航目标的顺序。
 - `bt_manager.hpp/.cpp`：集中注册条件和动作，按 `tree_xml` 加载树，提供单次 `tick()` 和 `halt()`；不创建线程或定时器。
 - `ros_interface.hpp/.cpp`：声明现有参数、初始化 blackboard，处理比赛/视觉订阅、Nav2 Action 和状态发布。
-- `condition/`、`action/` 与 `tree/`：分别放判断节点、动作节点与策略组合。新增节点时在 `bt_manager.cpp` 注册，在 CMake 中加入源文件，再按实际需求写入 XML。
+- `condition/`、`action/` 与 `tree/`：分别放判断节点、动作节点与策略组合。新增节点时在 `bt_manager.cpp` 注册，在 CMake 中加入源文件，再按实际需求写入 XML。 当前只保留实际使用的七个节点类；低血需求由 NeedsSupply 处理，补给状态由 NavigateToGoal 调用共享接口报告。
 
-当前直接使用一份 `BT::Blackboard`，由 ROS 接口和行为树共享；没有额外的 context 或黑板包装类。视觉条件仅注册，不会因代码整理而自动进入活动树。
+已实现节点清单（每个类均有对应 `.hpp/.cpp`，下表链接为实现文件）：
 
-XML 活动路径只有：
+| 类型 | XML 节点名 / 类名 | 实现文件 | 作用 |
+| --- | --- | --- | --- |
+| 条件 | GameReady | [game_ready.cpp](src/condition/game_ready.cpp) | 检查比赛阶段、类型和消息时效 |
+| 条件 | RobotHealthReady | [robot_health_ready.cpp](src/condition/robot_health_ready.cpp) | 检查本机血量新鲜、有效且存活 |
+| 条件 | NeedsSupply | [needs_supply.cpp](src/condition/needs_supply.cpp) | 直接读写黑板，低于100触发、严格超过300清除 |
+| 条件 | HasValidTarget | [has_valid_target.cpp](src/condition/has_valid_target.cpp) | 检查新鲜有效视觉目标，当前树用于触发暂停 |
+| 条件 | VisionPauseRequired | [vision_pause_required.cpp](src/condition/vision_pause_required.cpp) | 保持暂停请求/接管，或检测已上线视觉的断流 |
+| 动作 | NavigateToGoal | [navigate_to_goal.cpp](src/action/navigate_to_goal.cpp) | 根据输入黑板位姿管理导航 |
+| 动作 | PauseNavigationForVision | [pause_navigation_for_vision.cpp](src/action/pause_navigation_for_vision.cpp) | 请求取消导航，等待连续新鲜无目标确认后释放 |
+
+`bt_manager.cpp` 仅负责节点注册、共享接口注入和树加载，不放节点 tick 的判断或端口读取逻辑。RobotHealthReady 与 GameReady 一样调用 RosInterface 的现有检查方法；NeedsSupply 的补给锁存判断已集中在自身实现文件。NavigateCenter 是 NavigateToGoal 的旧名称兼容注册，不是额外节点类。
+
+当前直接使用一份 `BT::Blackboard`，由 ROS 接口和行为树共享；没有额外的 context 或黑板包装类。视觉暂停由活动 XML 中的独立分支明确接入。
+
+当前 XML 活动路径：
 
 ```text
 ReactiveSequence
 ├── GameReady
-└── NavigateToGoal（goal={center_goal}，task=center）
+├── RobotHealthReady
+└── ReactiveFallback
+    ├── NeedsSupply → NavigateToGoal（supply_goal，保持到血量>300）
+    ├── 有效目标/暂停保持/视觉断流 → PauseNavigationForVision
+    └── NavigateToGoal（center_goal，持续保持中心点任务）
 ```
 
 `GameReady` 要求收到过比赛消息、距本机最近接收不超过 `game_timeout_sec`（默认 3 秒）、比赛类型为 4、阶段为 4、该阶段剩余时间大于 0。准备、自检、倒计时阶段不会导航；结算或输入过期会阻断分支，并请求取消本节点自己的目标。
+
+`RobotHealthReady` 要求收到 RobotStatus，接收年龄不超过 `robot_timeout_sec`（默认 1 秒），maximum_hp 大于 0，current_hp 不超过 maximum_hp，且 current_hp 大于 0。缺失、过期或无效时显示 WAITING_ROBOT；0 血量显示 DEAD，并通过树 halt 请求取消导航。
 
 `NavigateToGoal` 从输入端口读取目标，等待配置与 `navigate_to_pose` 就绪；相同请求不会每 tick 重发。目标被拒绝、失败或外部取消后，相同请求不自动重试；改变目标/任务/节点、重新准备，或主动 halt 后重新进入可开始新的执行。上一个目标尚未结束或取消时不会叠加发送新目标。
 
@@ -62,10 +82,12 @@ ReactiveSequence
 ```xml
 <!-- 当前中心点任务，已配置并启用 -->
 <NavigateToGoal name="前往中心点" goal="{center_goal}"
-                goal_configured="{center_goal_configured}" task="center"/>
+                goal_configured="{center_goal_configured}" task="center" keep_running="true"/>
 
+<!-- 已加入活动树，但补给区坐标默认尚未配置 -->
+<NavigateToGoal name="返回补给区" goal="{supply_goal}"
+                goal_configured="{supply_goal_configured}" task="supply" keep_running="true"/>
 <!-- 后续用法示例，尚未加入活动树 -->
-<NavigateToGoal name="返回补给区" goal="{supply_goal}" task="supply"/>
 <NavigateToGoal name="前压到指定位置" goal="{advance_goal}" task="advance"/>
 ```
 
@@ -73,9 +95,10 @@ ReactiveSequence
 | --- | --- | --- |
 | goal | PoseStamped | 无默认值，从指定黑板键读取完整目标 |
 | goal_configured | bool | 默认 true；false 时保持 RUNNING 等待，不发送目标 |
+| keep_running | bool | 默认 false；true 时在到达或失败后仍向父节点返回RUNNING，保持当前任务直至外层条件切换 |
 | task | string | 默认 navigation；任务标识，center 保留原中心点状态显示 |
 
-当前只有 `center_goal` 和 `center_goal_configured` 已从 center.yaml 初始化。`supply_goal`、`advance_goal` 只是示例，需要后续参数加载或目标选择节点先写入真实 PoseStamped，不能直接加入当前 XML。位姿包含 frame_id、x/y/z、四元数；朝向为 0°时四元数应为 x=0、y=0、z=0、w=1。
+当前 center_goal、supply_goal 及各自的配置有效标志均从 center.yaml 初始化，补给目标默认未启用。advance_goal 仍只是示例，需要后续写入真实 PoseStamped。位姿包含 frame_id、x/y/z、四元数；朝向为 0°时四元数应为 x=0、y=0、z=0、w=1。
 
 ```cpp
 // 示例：pose 必须先由实际坐标或配置构造完成。
@@ -87,22 +110,24 @@ blackboard_->set("supply_goal", pose);
 执行契约：
 
 - 不同导航节点实例、task、frame 或 pose 改变时，旧目标先取消，等到终态后再执行新目标；同一实例运行期间也会检查输入变化。只改变时间戳不重发目标。
-- 主动 halt 只作用于当前拥有者的目标，允许该节点稍后重新进入；其他节点的迟到 halt 不会取消新目标。主动恢复需要等待旧目标结束，不能当成已经物理停稳。
+- 主动 halt 只作用于当前拥有者的目标，允许该节点稍后重新进入；其他节点的迟到 halt 不会取消新目标。视觉暂停时已结束的成功/失败请求保留终态，未完成请求允许取消后重入。主动恢复需要等待旧目标结束，不能当成已经物理停稳。
 - 成功状态只对当前请求有效。执行中心点 → 补给点 → 中心点时，返回中心点会重新导航，不沿用旧的到达标记。普通失败不在每次 tick 无限重试。
 - 原始中心点输入 `center_goal` 不被其他任务覆盖；`nav_goal`、`goal_configured`、`goal_reached` 表示当前选定请求，供状态发布使用。`center_reached` 仅在 task=center 的当前请求成功时为 true，切换请求时清除。
 - 所有动作共享一个导航客户端，应放在单一运动仲裁分支中，不能用 Parallel 同时运行多个导航动作。上层保留 GameReady 等运行权限检查。
+- 当前中心点与补给分支均设 keep_running=true：到达不重发，相同请求失败仍保持失败锁存、不重试，真实结果仍写入 goal_reached/navigation_state。这样补给失败不会落入低优先级中心点，不再需要XML中的多层等待/失败包装。默认false时仍按正常导航结果返回SUCCESS/FAILURE。
+- “保持中心点任务”表示不主动切换其他目标，不是新增持续位置闭环；被外力推离后自动归位尚未实现。
 
 旧 XML 的 `<NavigateCenter/>` 仍保留为兼容注册名，默认映射到中心点输入，使用同一份通用实现；新 XML 优先使用 NavigateToGoal。
 
 ## 可复用的视觉目标判断节点
 
-`HasValidTarget` 已注册到本包工厂，只读取视觉订阅回调更新的黑板，不执行停车。后续 XML 可使用：
+`HasValidTarget` 只读取视觉订阅回调更新的黑板，不执行停车。当前 XML 用它触发高优先级暂停分支：
 
 ```xml
 <HasValidTarget name="发现有效目标参考" timeout_sec="0.2"/>
 ```
 
-`timeout_sec` 是必填的行为树输入端口，必须为有限正数；0.2 秒仅为写法示例，不是本包默认参数，实际值由联调确定。缺少或填入无效超时会报配置错误，不默默改用其他值。
+`timeout_sec` 是必填端口，必须为有限正数；端口自身无默认值。当前 XML 从黑板 vision_timeout_sec 读取，系统配置默认0.2秒，实际值由联调确定。缺少或填入无效超时会报配置错误。
 
 | 黑板状态 | 返回值 |
 | --- | --- |
@@ -113,37 +138,42 @@ blackboard_->set("supply_goal", pose);
 
 数据源为 `/armor_solver/cmd_gimbal` 的 `rm_interfaces/msg/GimbalCmd.reference_valid`。它表示可用目标及完整规划参考有效，false 不一定等于没有检测到敌人。节点使用本机单调接收时间，不以消息参考时刻当作接收时刻。
 
-FAILURE 不区分“新鲜无目标”和“视觉断流”，调用方仍可通过 vision_received 和 vision_received_at 区分。不能只用 Inverter 反转本条件，就认定可以恢复导航；停车保持、丢失确认和恢复仍需单独实现。
+FAILURE 不区分“新鲜无目标”和“视觉断流”。当前树由 VisionPauseRequired 和 PauseNavigationForVision 继续区分并保持暂停，不使用 Inverter 把本条件失败直接当成可以恢复。
 
-当前 `tree/center.xml` 保持 GameReady → NavigateToGoal，没有插入本条件；插到普通顺序树中会形成“只有目标有效才导航”的门控，不符合发现目标停车的任务设计。
+## 视觉暂停与恢复（当前已接入）
 
-## 可复用的低血量判断节点
+- 视觉入口仍为原话题与GimbalCmd类型，只使用reference_valid。高频回调只更新黑板，不执行导航。
+- 新鲜true由HasValidTarget触发；回调还锁存vision_pause_requested，避免两个决策tick之间短暂true被后续false覆盖而漏掉。
+- PauseNavigationForVision设置vision_pause_active并请求取消自身目标；旧目标仍未结束时持续等待，不发送新的导航目标。
+- 持续收到新鲜false满vision_lost_delay_sec（默认1秒）才释放。新true、消息间隔超过vision_timeout_sec（默认0.2秒）、新一轮重置都会重新开始无目标确认。取消等待期间可以累计false时间，但恢复必须等旧目标结束。
+- 完全断流不会恢复。视觉曾收到过消息后，超过0.2秒未更新也会进入暂停，即使最后一条是false；从未收到过视觉消息时暂不阻断原任务。
+- 正常释放时该优先分支返回FAILURE，让同一tick继续选择下方导航任务。未完成目标从当前实际位置重新交给Nav2；已到达或已失败的请求保留原结果，不因视觉暂停自动重发。
+- 暂停期间不切换导航；释放后按最新血量重评任务。原任务仍适用时恢复原目标，血量已超过300等情况下按现有策略重新选择。
+- 低血补给优先级最高，视觉暂停不能打断补给，包括断流；补给需求解除后再执行视觉暂停或中心点。视觉暂停过程中出现低血会交给补给，保留待确认视觉请求，不让旧暂停动作取消新补给目标。比赛结束或0血/血量失效仍由更高层门控阻断；非比赛阶段清除暂停锁存。
+- 未接入实际速度反馈确认，VISION_HOLD只代表导航已结束并保持暂停，不是底盘停稳或射击许可。
 
-`IsLowHp` 已注册，使用现有 `qyg_interfaces/msg/RobotStatus`，无需新增 msg：
+新增节点保持独立`.hpp/.cpp`：VisionPauseRequired为条件，PauseNavigationForVision为状态动作。参数在center.yaml配置：
 
-```text
-/qyg/input/robot_status → RosInterface → blackboard.robot_status → IsLowHp
+```yaml
+vision_timeout_sec: 0.2
+vision_lost_delay_sec: 1.0
 ```
 
-后续 XML 可使用：
+新增黑板键：vision_pause_requested（回调锁存true事件）、vision_pause_active（实际暂停接管）、vision_false_since（连续false起点）、vision_timeout_sec和vision_lost_delay_sec（输入端口参数）。原target_valid、vision_received、vision_received_at保持原含义。
 
-```xml
-<IsLowHp name="本机血量低于100"/>
-```
+## 低血补给（当前已接入）
 
-本版阈值固定为 100，严格判断 `current_hp < 100`：
+- 进入条件：有效血量为 1～99。恰好 100 且此前没有补给需求时，继续中心点任务。
+- 任务保持：进入后即使血量超过100，仍保持 supply_required=true，直到 current_hp>300；恰好300仍保持。maximum_hp仅用于输入有效性检查，不再作为退出阈值。血量超过300即可解除需求，不强制等待导航到达。
+- 优先级为补给、视觉暂停、中心点；视觉不会打断低血补给。通用导航动作负责取消旧目标、等待终态后交接；切换回中心点时重新执行导航，不继承旧到达结果。
+- 目标暂未确认：supply_goal_configured=false，触发补给时显示 WAITING_GOAL，停止推进中心点任务，不发送供占位的 (0,0)。
+- 目标配置后，到达显示 WAITING_RECOVERY，等待新鲜血量严格超过300。尚未接入 RFID，因此到达不代表已进入有效补给区，回血由裁判反馈确认。
+- 补给导航失败时显示 SUPPLY_NAV_FAILED，通过导航动作的keep_running保持需求，不跌落到中心点，也不无限重发。血量超过300或新一轮准备后才退出该需求。
+- 0 血量由 RobotHealthReady 阻断；非比赛阶段重置本轮 supply_required。没有实现完整复活/虚弱状态机。
 
-| 输入状态 | 返回值 |
-| --- | --- |
-| 尚未收到 RobotStatus | FAILURE |
-| 已收到，current_hp 为 0～99 | SUCCESS |
-| 已收到，current_hp 为 100 或更高 | FAILURE |
+补给目标配置使用已有 map_frame，填写实际 supply_x、supply_y、supply_yaw_deg，再把 supply_goal_configured 改为 true，重启决策读取。当前位置未确定，文件中的零值仅为未启用占位。
 
-收到的 0 血量也满足这个数值条件，但本节点不判断战亡、复活或是否应该运动。血量来自本机状态 0x0201 的 current_HP 字段，不使用队友血量消息。
-
-黑板中的 `robot_status_received` 由初始化设为 false，收到消息后设为 true；`robot_status` 保存最后一条完整消息。当前没有增加血量超时判断，断流后仍按最后收到的值判断，不能将本节点成功视为数据仍然新鲜。
-
-当前中心点 XML 未插入本节点，也不因低血量自动取消导航或前往补给。Web 的 RobotStatus 面板已可向对应话题发送数据；单次发送即可更新保存值。条件返回值需要在后续实际使用它的树中观察，现有 Web 状态反馈没有新增条件结果字段。
+Web 测试时，先给 RobotStatus 填写 current_hp=400、maximum_hp=400（示例）、按10 Hz周期发送，再开始比赛。改为99并应用后应进入补给；改为100/200/300仍保持；改为301则重新选择中心点。未触发过补给时，100～300不会自行触发。停止血量周期发送超过1秒后应进入WAITING_ROBOT。以上为源码预期，未进行本次C++运行验证。
 
 ## Web 视觉目标测试
 
@@ -178,7 +208,7 @@ ros2 topic echo /qyg/input/vision_target rm_interfaces/msg/GimbalCmd \
   --field reference_valid --qos-reliability best_effort
 ```
 
-页面徽标只显示 Web 的发布状态，不代表决策接收确认。当前 `center.xml` 未加入 HasValidTarget，点击按钮只更新测试输入和已 remap 的视觉黑板，不会触发停车或补给。
+页面徽标只显示 Web 发布状态，不代表决策接收确认。当前树已接入视觉暂停；先持续发送比赛和血量，再点目标有效应进入VISION_WAIT_CANCEL/VISION_HOLD，点目标无效并持续1秒应恢复任务，点停止视觉发送则应进入VISION_TIMEOUT。消息恢复后需重新连续false确认，不能只补发一次false。
 
 ## 使用前
 
@@ -215,7 +245,7 @@ Web 单独运行可以发布测试消息，但不会出现真实决策反馈，�
 
 1. 启动决策和 Web，决策显示 `WAITING_INPUT`，未收到比赛状态。
 2. 点击“准备阶段”，发送 GameStatus：类型 4、阶段 1、剩余 180；决策显示 `WAITING_GAME`。
-3. 若只测试无地图等待分支，先将 `center_goal_configured=false` 并重启。点击“开始比赛”，发送类型 4、阶段 4、剩余 300，并在后端递减时间；决策显示 `WAITING_GOAL`。当前仓库配置已经启用用户选定的位置，保持 true 时会等待 Nav2 就绪，并在就绪后发送目标。
+3. 在 RobotStatus 面板填写有效血量及上限（例如 400/400），开启 10 Hz 周期发送。若只测试无地图等待分支，先将 center_goal_configured=false 并重启。再点击“开始比赛”；血量有效时显示 WAITING_GOAL，缺失时先显示 WAITING_ROBOT。当前仓库配置已启用中心点，保持 true 时会等待 Nav2 并发送目标。
 4. 点击“比赛结束”，发送阶段 5、剩余 0；决策显示 `STOPPED`，有自身目标时请求取消。
 5. 停止 GameStatus 周期发送，超过 3 秒后决策显示输入超时。
 
@@ -250,7 +280,7 @@ center_yaw_deg: <确认后的朝向，度>
 
 ## Web 输入面板
 
-可编辑并发送现有 14 类消息，话题均为 `/qyg/input/<名称>`。全部输入默认停止发布，点击后才开始；本版行为树只读取比赛状态，不会因其他消息触发额外策略。
+可编辑并发送现有 14 类消息，话题均为 `/qyg/input/<名称>`。全部输入默认停止发布，点击后才开始；当前活动树读取比赛状态与本机血量，其他裁判消息尚未参与策略。
 
 | 消息 | 话题后缀 |
 | --- | --- |
@@ -297,13 +327,13 @@ center_yaw_deg: <确认后的朝向，度>
 | action_name / nav_server_ready | 标准 Action 名称及当前服务就绪情况 |
 | goal_reached / center_reached / distance_remaining | 当前目标到达结果、当前 center 任务到达结果与剩余距离；未知距离为 null |
 
-任务可为 WAITING_INPUT、WAITING_GAME、WAITING_GOAL、WAITING_NAV2、WAITING_CANCEL、GO_CENTER、AT_CENTER、NAVIGATING、AT_GOAL、NAV_FAILED 或 STOPPED。Web 对超过 2 秒未更新的决策反馈标记过期。
+任务可为 WAITING_INPUT、WAITING_GAME、WAITING_ROBOT、DEAD、WAITING_GOAL、WAITING_NAV2、WAITING_CANCEL、GO_CENTER、AT_CENTER、NAVIGATING、AT_GOAL、WAITING_RECOVERY、SUPPLY_NAV_FAILED、NAV_FAILED、VISION_WAIT_CANCEL、VISION_HOLD、VISION_LOST_WAIT、VISION_TIMEOUT 或 STOPPED。Web 对超过2秒未更新的反馈标记过期。
 
 ## 边界与检查
 
 - “到达中心目标”只根据 Nav2 成功终态，不等于 RFID 入区或裁判控制归属；本次没有实现占领确认。
-- 本机血量和视觉已接入黑板，并提供独立条件节点，但当前中心点树未使用；供电故障、碰撞和真实源数据年龄等安全判断尚未实现，不把本版视作完整比赛安全系统。
-- 输入停止或比赛结束仅通过 Action 请求取消自身目标，不写速度话题、不取消其他客户端所有目标；物理停车仍需验证 Nav2 与控制链路。
+- 当前树已使用本机血量，视觉仍未参与运动选择；供电故障、碰撞和真实源数据年龄等安全判断尚未实现，不把本版视作完整比赛安全系统。血量时效依据本机接收时刻，电控重复转发旧缓存仍需另行识别。
+- 比赛/血量失效、比赛结束或视觉暂停仅通过Action请求取消自身目标，不写速度话题、不取消其他客户端所有目标；物理停车仍需验证Nav2与控制链路。
 - 普通 SIGINT/SIGTERM 退出会保持 ROS 上下文，先取消自身目标并最多等待 2 秒，再关闭 ROS；未收到终态不能当成停车确认，强制杀进程不保证取消送达。
 - ROS 回调、行为树 tick、Action 回调使用同一个 SingleThreadedExecutor，无跨线程访问 blackboard；Web HTTP 线程通过队列交给 ROS 线程发布。
 

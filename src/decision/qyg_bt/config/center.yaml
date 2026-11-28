@@ -4,6 +4,9 @@ qyg_bt_node:
     decision_status_topic: /qyg/decision/status
     navigate_action: navigate_to_pose
     game_timeout_sec: 3.0
+    robot_timeout_sec: 1.0
+    vision_timeout_sec: 0.2
+    vision_lost_delay_sec: 1.0
     # 用户通过 RViz /clicked_point 提供的中心点附近调试位置；修改后重启决策。
     center_goal_configured: true
     map_frame: map
@@ -11,3 +14,9 @@ qyg_bt_node:
     center_y: 4.342596530914307
     # Publish Point 不提供朝向，暂保留原有 0 度（map 的 +X 方向）。
     center_yaw_deg: 0.0
+    # 补给区位置尚未确定：保持 false，低血触发后取消原导航并等待配置。
+    # 与中心点使用同一 map_frame；填写实际坐标后设为 true 并重启决策。
+    supply_goal_configured: false
+    supply_x: 0.0
+    supply_y: 0.0
+    supply_yaw_deg: 0.0
