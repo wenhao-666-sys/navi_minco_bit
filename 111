@@ -1,0 +1,137 @@
+按下面分终端启动。**已经运行的串口、PTP 或导航不要重复启动；旧决策先按 `Ctrl+C` 退出。**
+
+### 0. 决策包尚未构建时，先执行一次
+
+```bash
+cd ~/2027-sentry-navi
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+
+colcon build --base-paths src rm_interfaces \
+  --symlink-install \
+  --packages-up-to qyg_bt
+```
+
+构建成功后再继续。此次坐标修改通过显式 YAML 路径加载，不需要为坐标重新构建。
+
+### 1. 终端 A：PTP
+
+保持运行：
+
+```bash
+sudo bash /home/robomaster/mid360-ptp/start.sh enp2s0
+```
+
+### 2. 终端 B：串口
+
+```bash
+cd ~/2027-sentry-navi
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+
+export ROS_DOMAIN_ID=0
+export ROS_LOCALHOST_ONLY=0
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+unset FASTRTPS_DEFAULT_PROFILES_FILE FASTDDS_DEFAULT_PROFILES_FILE
+
+ros2 launch nav_serial_driver serial.launch.py \
+  port_name:=/dev/serial/by-id/usb-Echo_Echo_385E33783134-if00
+```
+
+### 3. 终端 C：导航
+
+```bash
+cd ~/2027-sentry-navi
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+source ~/fwh/install/pointcloud_to_laserscan/share/pointcloud_to_laserscan/local_setup.bash
+
+export ROS_DOMAIN_ID=0
+export ROS_LOCALHOST_ONLY=0
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+unset FASTRTPS_DEFAULT_PROFILES_FILE FASTDDS_DEFAULT_PROFILES_FILE
+
+ros2 launch navi2 navigation2.launch.py \
+  localization:=gicp \
+  map:="$HOME/maps/pcd_site_20261128_135222_range10/map.yaml" \
+  start_ptp:=false \
+  start_serial:=false
+```
+
+启动后，在 RViz 使用 **2D Pose Estimate** 设置初始位置，确认定位正常。
+
+### 4. 终端 D：决策＋Web 调试
+
+直接加载刚才修改的源配置，包含中心点和补给点：
+
+```bash
+cd ~/2027-sentry-navi
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+
+export ROS_DOMAIN_ID=0
+export ROS_LOCALHOST_ONLY=0
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+unset FASTRTPS_DEFAULT_PROFILES_FILE FASTDDS_DEFAULT_PROFILES_FILE
+
+ros2 launch qyg_bt center.launch.py \
+  params_file:="$HOME/2027-sentry-navi/src/decision/qyg_bt/config/center.yaml" \
+  use_sim_time:=false \
+  use_web:=true \
+  vision_topic:=/qyg/input/vision_target
+```
+
+本机浏览器打开：
+
+```text
+http://127.0.0.1:2351
+```
+
+Web 中：
+
+- 周期发送 `RobotStatus`：当前血量 `400`、上限 `400`，建议 `10 Hz`。
+- 周期发送 `GameStatus`：设置为比赛进行中。
+- 视觉调试选择周期发送“无效目标”，需要测试暂停时切换为“有效目标”。
+
+**发送有效比赛和血量后，决策可能立即驱动机器人前往已启用的中心点。** 血量低于 `100` 触发补给，严格大于 `300` 才退出补给。
+
+若使用真实视觉，将命令中的最后一行替换为：
+
+```bash
+  vision_topic:=/armor_solver/cmd_gimbal
+```
+
+### 5. 终端 E：Foxglove Bridge
+
+```bash
+cd ~/2027-sentry-navi
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+
+export ROS_DOMAIN_ID=0
+export ROS_LOCALHOST_ONLY=0
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+unset FASTRTPS_DEFAULT_PROFILES_FILE FASTDDS_DEFAULT_PROFILES_FILE
+
+ros2 run foxglove_bridge foxglove_bridge --ros-args \
+  -p address:=0.0.0.0 \
+  -p port:=8765
+```
+
+另一台电脑 Foxglove 选择 **Foxglove WebSocket**，若 USB 共享地址仍未变化，填写：
+
+```text
+ws://192.168.12.159:8765
+```
+
+手机需要允许 USB 共享网络与 Wi-Fi 热点之间互通。
+
+Plot 面板对比实际串口发送和反馈：
+
+| 方向 | 串口发送 | 电控反馈 |
+|---|---|---|
+| X | `/nav/serial/send.linear_x` | `/cmd_vel_real.linear.x` |
+| Y | `/nav/serial/send.linear_y` | `/cmd_vel_real.linear.y` |
+| 角速度 | `/nav/serial/send.angular_z` | `/cmd_vel_real.angular.z` |
+
+以上仅提供运行命令，我没有执行构建或启动节点。

@@ -1,0 +1,28 @@
+cd ~/2027-sentry-navi
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+
+export ROS_DOMAIN_ID=0
+export ROS_LOCALHOST_ONLY=0
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+unset FASTRTPS_DEFAULT_PROFILES_FILE FASTDDS_DEFAULT_PROFILES_FILE
+
+python3 - <<'PY'
+from pathlib import Path
+import yaml
+
+src = Path("src/decision/qyg_bt/config/center.yaml")
+config = yaml.safe_load(src.read_text())
+config["qyg_bt_node"]["ros__parameters"]["center_goal_configured"] = False
+Path("/tmp/qyg_center_debug.yaml").write_text(
+    yaml.safe_dump(config, allow_unicode=True, sort_keys=False)
+)
+PY
+
+ros2 launch qyg_bt center.launch.py \
+  params_file:=/tmp/qyg_center_debug.yaml \
+  use_sim_time:=false \
+  use_web:=true \
+  vision_topic:=/qyg/input/vision_target
+  
+http://127.0.0.1:2351
