@@ -21,7 +21,8 @@ void DBSCANClusterAlg::configure(const ClusterConfig & config)
 }
 
 void DBSCANClusterAlg::processCloud(
-  const pcl::PointCloud<pcl::PointXYZ>::Ptr & in_cloud, std::vector<Detected_Obj> & obj_list) const
+  const pcl::PointCloud<pcl::PointXYZ>::Ptr & in_cloud, std::vector<Detected_Obj> & obj_list,
+  const Eigen::Vector3f & robot_center) const
 {
   obj_list.clear();
   if (!in_cloud || in_cloud->empty()) {
@@ -49,11 +50,12 @@ void DBSCANClusterAlg::processCloud(
     return;
   }
 
-  clusterByDistance(downsampled, obj_list);
+  clusterByDistance(downsampled, obj_list, robot_center);
 }
 
 void DBSCANClusterAlg::clusterByDistance(
-  const pcl::PointCloud<pcl::PointXYZ>::Ptr & in_cloud, std::vector<Detected_Obj> & obj_list) const
+  const pcl::PointCloud<pcl::PointXYZ>::Ptr & in_cloud, std::vector<Detected_Obj> & obj_list,
+  const Eigen::Vector3f & robot_center) const
 {
   if (!in_cloud || in_cloud->empty()) {
     return;
@@ -63,7 +65,7 @@ void DBSCANClusterAlg::clusterByDistance(
   near_cloud->reserve(in_cloud->size());
 
   for (const auto & p : in_cloud->points) {
-    const float dist = std::sqrt(p.x * p.x + p.y * p.y);
+    const float dist = std::hypot(p.x - robot_center.x(), p.y - robot_center.y());
     if (dist <= config_.max_detection_range) {
       near_cloud->points.push_back(p);
     }

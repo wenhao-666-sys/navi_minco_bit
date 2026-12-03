@@ -343,6 +343,25 @@ QueryResult QueryAdapter::query(const Eigen::Vector3d & pos) const
   return recorded(result);
 }
 
+void QueryAdapter::updateGeometry(const std::shared_ptr<const MapSnapshot> & planning_snapshot,
+  const std::vector<uint8_t> & geometry_values, const std::shared_ptr<DynamicLayer> & geometry_field)
+{
+  if (!planning_snapshot) { update(nullptr, geometry_field); return; }
+  // Keep timestamps, geometry and sequence IDs paired with the planning field.
+  auto snapshot = std::make_shared<MapSnapshot>(*planning_snapshot);
+  const bool valid = !snapshot->field_stale && geometry_field && geometry_field->isValid() &&
+    geometry_values.size() == snapshot->values.size() &&
+    geometry_field->matchesGeometry(snapshot->width, snapshot->height, snapshot->resolution,
+      Eigen::Vector2d(snapshot->origin_x, snapshot->origin_y));
+  snapshot->field_stale = !valid;
+  snapshot->distances.clear();
+  if (valid) {
+    snapshot->values = geometry_values;
+    snapshot->distances = geometry_field->distances();
+  }
+  update(snapshot, geometry_field);
+}
+
 bool QueryAdapter::evaluate(const Eigen::Vector3d & pos, double & dist, Eigen::Vector3d & grad) const
 {
   const QueryResult result = query(pos);

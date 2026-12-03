@@ -32,6 +32,10 @@ struct RuntimeStats
   double update_robot_state_time{0.0};
   double raycast_time{0.0};
   double prob_update_time{0.0};
+  double dynamic_extract_time_ms{0.0};
+  double dynamic_candidate_count{0.0};
+  double dynamic_fusion_time_ms{0.0};
+  double geometry_field_time_ms{0.0};
   double inflation_time{0.0};
   double raycast_parallel_time{0.0};
   double raycast_merge_time{0.0};
@@ -177,6 +181,7 @@ public:
   void recordOdom(double stamp);
   void fillInputStats(RuntimeStats & stats);
   void observeUpdate(const RuntimeStats & stats);
+  void observeDynamicUpdate(const RuntimeStats & stats, bool cloud_update, double total_ms);
   void close();
 
 private:
@@ -203,8 +208,10 @@ private:
   RuntimeStats stats_{};
   std::ofstream detailed_csv_;
   std::ofstream summary_csv_;
+  std::ofstream dynamic_csv_;
   int detailed_csv_rows_{0};
   int summary_csv_rows_{0};
+  int dynamic_csv_rows_{0};
   double first_cloud_stamp_{0.0};
   double last_cloud_stamp_{0.0};
   double cloud_callback_count_{0.0};

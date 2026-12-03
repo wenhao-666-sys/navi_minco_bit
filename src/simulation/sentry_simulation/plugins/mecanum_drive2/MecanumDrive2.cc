@@ -130,8 +130,13 @@ void MecanumDrive2::Configure(const Entity &_entity,
     this->dataPtr->odomFrameId=this->dataPtr->model.Name(_ecm) + "/odom" ;
     this->dataPtr->odomChildFrameId = this->dataPtr->model.Name(_ecm) + "/" + ignition::common::replaceAll(this->dataPtr->chassisLinkName, "::", "/");
     //init PID
-    this->dataPtr->xPid.Init(100, 0, 0, 0, 0, 100, -100, 0);
-    this->dataPtr->yPid.Init(500, 0, 0, 0, 0, 200, -200, 0);
+    // Optional simulation model calibration. Preserve the original SDF defaults.
+    const double xGain = _sdf->Get<double>("linear_x_gain", 100.0).first;
+    const double yGain = _sdf->Get<double>("linear_y_gain", 500.0).first;
+    const double xForce = _sdf->Get<double>("linear_x_force_limit", 100.0).first;
+    const double yForce = _sdf->Get<double>("linear_y_force_limit", 200.0).first;
+    this->dataPtr->xPid.Init(xGain, 0, 0, 0, 0, xForce, -xForce, 0);
+    this->dataPtr->yPid.Init(yGain, 0, 0, 0, 0, yForce, -yForce, 0);
     this->dataPtr->wPid.Init(200, 0, 0, 0, 0, 100, -100, 0);
 }
 

@@ -1,0 +1,50 @@
+{
+  "domain": 220,
+  "partition": "sentry_dynamic_suite_220",
+  "launch": [
+    "ros2",
+    "launch",
+    "sentry_simulation",
+    "dynamic_obstacles.launch.py",
+    "environment:=flat_arena",
+    "scenario:=head_on",
+    "variant:=prediction",
+    "seed:=0",
+    "target_speed:=1.2",
+    "target_distance:=4.0",
+    "target_x:=6.0",
+    "target_y:=5.3",
+    "real_time_factor:=1.0",
+    "headless:=true",
+    "drive_profile:=responsive",
+    "rviz:=false",
+    "self_filter_tf_timeout:=1.0",
+    "cloud_reliable:=true",
+    "prediction_horizon:=0.5",
+    "prediction_soft_only:=true",
+    "output_dir:=/home/robomaster/dynamic_obstacle_results/20261203/rogmap_dense_optimization/simulation/head_on_prediction_seed0"
+  ],
+  "evaluate": [
+    "/usr/bin/python3",
+    "-m",
+    "sentry_simulation.dynamic_evaluation",
+    "--output",
+    "/home/robomaster/dynamic_obstacle_results/20261203/rogmap_dense_optimization/simulation/head_on_prediction_seed0",
+    "--wall-duration",
+    "140.0"
+  ],
+  "drive": [
+    "/usr/bin/python3",
+    "-m",
+    "sentry_simulation.dynamic_test_run",
+    "--output",
+    "/home/robomaster/dynamic_obstacle_results/20261203/rogmap_dense_optimization/simulation/head_on_prediction_seed0",
+    "--warmup",
+    "10.0",
+    "--duration",
+    "25.0",
+    "--wall-budget",
+    "130.0",
+    "--navigate"
+  ]
+}

@@ -26,6 +26,7 @@ struct PlannerModeParams
   double exploration_boundary_sample_step{0.1};
   bool exploration_unknown_as_occupied{true};
   bool exploration_prefer_goal_direction{true};
+  bool prediction_soft_only{false};
 };
 
 class PlannerModeContext
@@ -36,13 +37,15 @@ public:
     nav2_costmap_2d::Costmap2DROS * costmap_ros,
     const std::shared_ptr<tf2_ros::Buffer> & tf,
     rclcpp::Clock::SharedPtr clock,
-    const rclcpp::Logger & logger);
+    const rclcpp::Logger & logger,
+    const std::shared_ptr<rog_map::MapQueryInterface> & raw_geometry_query = nullptr);
 
   void rebuildQueries(const std::shared_ptr<rog_map::MapQueryInterface> & raw_rog_query,
     nav2_costmap_2d::Costmap2DROS * costmap_ros,
     const std::shared_ptr<tf2_ros::Buffer> & tf,
     rclcpp::Clock::SharedPtr clock,
-    const rclcpp::Logger & logger);
+    const rclcpp::Logger & logger,
+    const std::shared_ptr<rog_map::MapQueryInterface> & raw_geometry_query = nullptr);
 
   PlannerMode mode() const { return mode_; }
   const std::string & planningFrame() const { return planning_frame_; }
@@ -63,6 +66,7 @@ public:
 
   std::shared_ptr<rog_map::MapQueryInterface> globalQuery() const { return global_query_; }
   std::shared_ptr<rog_map::MapQueryInterface> dynamicQuery() const { return dynamic_query_; }
+  std::shared_ptr<rog_map::MapQueryInterface> collisionQuery() const { return collision_query_; }
   std::shared_ptr<rog_map::MapQueryInterface> sparsifyQuery() const { return sparsify_query_; }
 
 private:
@@ -77,6 +81,7 @@ private:
 
   std::shared_ptr<rog_map::MapQueryInterface> global_query_;
   std::shared_ptr<rog_map::MapQueryInterface> dynamic_query_;
+  std::shared_ptr<rog_map::MapQueryInterface> collision_query_;
   std::shared_ptr<rog_map::MapQueryInterface> sparsify_query_;
 };
 

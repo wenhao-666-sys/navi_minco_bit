@@ -780,6 +780,9 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
     cmd.twist.linear.x = 0.0;
     cmd.twist.linear.y = 0.0;
     cmd.twist.angular.z = 0.0;
+    // Publish the same zero on the custom output consumed by the simulator,
+    // rather than leaving the last moving command until its watchdog expires.
+    if (cmd_vel_mpc_pub_) { cmd_vel_mpc_pub_->publish(cmd.twist); }
     return finish(cmd, false, ok_ref ? "SOLVER_UNAVAILABLE" : "NO_REFERENCE");
   }
   if (perf && !ref.empty()) {
@@ -852,6 +855,7 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
     cmd.twist.linear.x = 0.0;
     cmd.twist.linear.y = 0.0;
     cmd.twist.angular.z = 0.0;
+    if (cmd_vel_mpc_pub_) { cmd_vel_mpc_pub_->publish(cmd.twist); }
     return finish(cmd, false, "QP_FAILED");
   }
 

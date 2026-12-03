@@ -40,6 +40,7 @@ class BodyFilterTest(unittest.TestCase):
             pending_clouds=deque(maxlen=3))
         node._process_pending = lambda: Filter._process_pending(node)
         node._filter_cloud = lambda message, transform: Filter._filter_cloud(node, message, transform)
+        node._record_performance = Mock()
         return node
 
     def make_cloud(self, bigendian=False):
@@ -139,6 +140,8 @@ class BodyFilterTest(unittest.TestCase):
             cloud.header.stamp = Time(sec=sec)
             Filter.callback(node, cloud)
         self.assertEqual(len(node.pending_clouds), 3)
+        drops = [c for c in node._record_performance.call_args_list if c.args[0] == 'overwritten']
+        self.assertEqual([c.args[1].header.stamp.sec for c in drops], [8])
         node.publisher.publish.assert_not_called()
         transform = TransformStamped()
         transform.header.frame_id = 'body'
@@ -158,6 +161,7 @@ class BodyFilterTest(unittest.TestCase):
         node.pending_clouds.append((cloud, time.monotonic() - 1.0))
         node._process_pending()
         self.assertFalse(node.pending_clouds)
+        self.assertEqual(node._record_performance.call_args.args[0], 'expired')
         node.publisher.publish.assert_not_called()
         # A pose becoming available later must not revive an expired frame.
         cloud, _ = self.make_cloud()

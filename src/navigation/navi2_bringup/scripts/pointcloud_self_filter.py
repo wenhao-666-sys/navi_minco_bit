@@ -8,7 +8,7 @@ import numpy as np
 import rclpy
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import PointCloud2, PointField
 import tf2_ros
 
@@ -26,6 +26,12 @@ class PointCloudSelfFilter(Node):
         self.declare_parameter('min_z', -0.30)
         self.declare_parameter('max_z', 1.20)
         self.declare_parameter('transform_timeout', 0.05)
+        self.declare_parameter('performance_csv', '')
+        self.declare_parameter('output_reliable', False)
+        csv_path = str(self.get_parameter('performance_csv').value)
+        self.performance_stream = open(csv_path, 'w') if csv_path else None
+        if self.performance_stream:
+            self.performance_stream.write('event,sensor_ros,receipt_ros,points,queue_wait_wall_ms,filter_ms\n')
         self.body_frame = str(self.get_parameter('body_frame').value)
         self.bounds = np.asarray([
             float(self.get_parameter('min_x').value), float(self.get_parameter('max_x').value),
@@ -38,8 +44,10 @@ class PointCloudSelfFilter(Node):
         self.timeout = max(0.0, float(self.get_parameter('transform_timeout').value))
         self.tf_buffer = tf2_ros.Buffer()
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
+        output_qos = (QoSProfile(depth=5, reliability=ReliabilityPolicy.RELIABLE)
+                      if self.get_parameter('output_reliable').value else qos_profile_sensor_data)
         self.publisher = self.create_publisher(
-            PointCloud2, str(self.get_parameter('output_topic').value), qos_profile_sensor_data)
+            PointCloud2, str(self.get_parameter('output_topic').value), output_qos)
         self.subscription = self.create_subscription(
             PointCloud2, str(self.get_parameter('input_topic').value), self.callback,
             qos_profile_sensor_data)
@@ -82,14 +90,33 @@ class PointCloudSelfFilter(Node):
         ], dtype=np.float32)
 
     def callback(self, message):
+        if len(self.pending_clouds) == self.pending_clouds.maxlen:
+            old, queued_at = self.pending_clouds[0]
+            self._record_performance('overwritten', old, queued_at)
         self.pending_clouds.append((message, time.monotonic()))
+        self._record_performance('received', message, self.pending_clouds[-1][1])
         self._process_pending()
+
+    def _record_performance(self, event, message, queued_at, filter_ms=0.0):
+        if self.performance_stream is None:
+            return
+        sensor_time = message.header.stamp.sec + message.header.stamp.nanosec * 1e-9
+        now = self.get_clock().now().nanoseconds * 1e-9
+        wait = (time.monotonic() - queued_at) * 1000
+        self.performance_stream.write(f'{event},{sensor_time:.9f},{now:.9f},'
+            f'{message.width * message.height},{wait:.6f},{filter_ms:.6f}\n')
+
+    def destroy_node(self):
+        if self.performance_stream:
+            self.performance_stream.close()
+        return super().destroy_node()
 
     def _process_pending(self):
         while self.pending_clouds:
             message, queued_at = self.pending_clouds[0]
             if self.timeout > 0 and time.monotonic() - queued_at >= self.timeout:
                 self.pending_clouds.popleft()
+                self._record_performance('expired', message, queued_at)
                 if not self.warned:
                     self.get_logger().warning('Skipping cloud: TF wait budget expired')
                     self.warned = True
@@ -100,7 +127,10 @@ class PointCloudSelfFilter(Node):
                 # up, instead of sleeping inside the executor callback.
                 transform = self.tf_buffer.lookup_transform(
                     self.body_frame, message.header.frame_id, requested_time)
+                filter_start = time.monotonic()
                 self._filter_cloud(message, transform)
+                self._record_performance('published', message, queued_at,
+                                         (time.monotonic() - filter_start) * 1000)
                 self.warned = False
             except (tf2_ros.TransformException, ValueError) as error:
                 if (isinstance(error, tf2_ros.TransformException) and
@@ -110,6 +140,7 @@ class PointCloudSelfFilter(Node):
                     self.get_logger().warning(
                         f'Skipping cloud until body TF/filter input is valid: {error}')
                     self.warned = True
+                self._record_performance('invalid', message, queued_at)
             self.pending_clouds.popleft()
 
     def _filter_cloud(self, message, transform):

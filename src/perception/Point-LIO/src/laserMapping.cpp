@@ -520,12 +520,15 @@ template <typename T> void set_posestamp(T & out)
 
 // 发布里程计话题
 void publish_odometry(const rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr & pubOdomAftMapped,
-  std::shared_ptr<tf2_ros::TransformBroadcaster> & tf_br)
+  std::shared_ptr<tf2_ros::TransformBroadcaster> & tf_br,
+  const StateSnapshot * frame_end = nullptr)
 {
   static point_lio::SensorTimeRateLimiter odom_rate_limiter;
-  const double odom_sensor_time =
-    publish_odometry_without_downsample ? time_current : lidar_end_time;
-  if (!odom_rate_limiter.should_publish(odom_sensor_time, orig_odom_freq)) {
+  const double odom_sensor_time = frame_end ? frame_end->stamp :
+    (publish_odometry_without_downsample ? time_current : lidar_end_time);
+  const bool publish_odom = odom_rate_limiter.should_publish(odom_sensor_time, orig_odom_freq);
+  // A full cloud needs TF at its exact end time even when odometry is rate limited.
+  if (!publish_odom && !frame_end) {
     return;
   }
 
@@ -553,6 +556,16 @@ void publish_odometry(const rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPt
   odomAftMapped.child_frame_id = "body";
   odomAftMapped.header.stamp = get_ros_time(odom_sensor_time);
   set_posestamp(odomAftMapped.pose.pose);
+  if (frame_end) {
+    odomAftMapped.pose.pose.position.x = frame_end->pos.x();
+    odomAftMapped.pose.pose.position.y = frame_end->pos.y();
+    odomAftMapped.pose.pose.position.z = frame_end->pos.z();
+    const Eigen::Quaterniond rotation(frame_end->rot);
+    odomAftMapped.pose.pose.orientation.x = rotation.x();
+    odomAftMapped.pose.pose.orientation.y = rotation.y();
+    odomAftMapped.pose.pose.orientation.z = rotation.z();
+    odomAftMapped.pose.pose.orientation.w = rotation.w();
+  }
 
   tf2::Quaternion q_pose(odomAftMapped.pose.pose.orientation.x,
     odomAftMapped.pose.pose.orientation.y,
@@ -637,10 +650,21 @@ void publish_odometry(const rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPt
     odomAftMapped.twist.twist.angular.z = angvel_avr(2);
   }
 
-  pubOdomAftMapped->publish(odomAftMapped);
-  const double publish_time =
-    std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
-  point_lio::RuntimeStatistics::instance().recordOdomPublish(odom_sensor_time, publish_time);
+  if (frame_end) {
+    const V3D velocity = frame_end->rot.transpose() * frame_end->vel;
+    odomAftMapped.twist.twist.linear.x = velocity.x();
+    odomAftMapped.twist.twist.linear.y = velocity.y();
+    odomAftMapped.twist.twist.linear.z = velocity.z();
+    odomAftMapped.twist.twist.angular.x = frame_end->omg.x();
+    odomAftMapped.twist.twist.angular.y = frame_end->omg.y();
+    odomAftMapped.twist.twist.angular.z = frame_end->omg.z();
+  }
+  if (publish_odom) {
+    pubOdomAftMapped->publish(odomAftMapped);
+    const double publish_time =
+      std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+    point_lio::RuntimeStatistics::instance().recordOdomPublish(odom_sensor_time, publish_time);
+  }
 
   if (tf_send_en) {
     geometry_msgs::msg::TransformStamped transform;
@@ -654,7 +678,6 @@ void publish_odometry(const rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPt
     transform.transform.rotation.y = odomAftMapped.pose.pose.orientation.y;
     transform.transform.rotation.z = odomAftMapped.pose.pose.orientation.z;
     transform.header.stamp = odomAftMapped.header.stamp;
-    tf_br->sendTransform(transform);
 
     geometry_msgs::msg::TransformStamped transform_inverse;
     transform_inverse.header.frame_id = "camera_init";
@@ -685,7 +708,6 @@ void publish_odometry(const rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPt
     transform_inverse.transform.rotation.y = 0;
     transform_inverse.transform.rotation.z = 0;
     transform_inverse.header.stamp = odomAftMapped.header.stamp;
-    tf_br->sendTransform(transform_inverse);
 
     geometry_msgs::msg::TransformStamped transform_slam_base;
     transform_slam_base.header.frame_id = "camera_init";
@@ -698,7 +720,9 @@ void publish_odometry(const rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPt
     transform_slam_base.transform.rotation.y = q.y();
     transform_slam_base.transform.rotation.z = q.z();
     transform_slam_base.header.stamp = odomAftMapped.header.stamp;
-    tf_br->sendTransform(transform_slam_base);
+    // Publish the same-time frames together, reducing TF callback overhead.
+    tf_br->sendTransform(std::vector<geometry_msgs::msg::TransformStamped>{
+      transform, transform_inverse, transform_slam_base});
   }
 }
 
@@ -1508,11 +1532,6 @@ void LaserMappingNode::processingLoop()
           }
         }
       }
-      /******* Publish odometry downsample *******/
-      if (!publish_odometry_without_downsample) {
-        publish_odometry(pub_odom_aft_mapped_, tf_broadcaster_);
-      }
-
       /*** add the feature points to map ***/
       double map_incremental_ms = 0.0;
       bool map_incremental_called = false;
@@ -1562,8 +1581,20 @@ void LaserMappingNode::processingLoop()
         }
       }
       const double full_cloud_publish_start = statistics_enabled ? omp_get_wtime() : 0.0;
-      if (has_full_cloud_anchor && lidar_end_time > full_cloud_anchor.stamp) {
-        processFullCloudSegmentWithSnapshot(makeStateSnapshot(lidar_end_time));
+      if (has_full_cloud_anchor) {
+        // Predict a publication snapshot only; leave the estimator state and its
+        // integration times untouched. Cloud completion and TF share this state.
+        StateSnapshot frame_end = makeStateSnapshot(
+          use_imu_as_input ? t_last : time_predict_last_const);
+        const double dt = lidar_end_time - frame_end.stamp;
+        if (dt >= 0.0) {
+          frame_end.pos += frame_end.vel * dt + 0.5 * frame_end.acc * dt * dt;
+          frame_end.vel += frame_end.acc * dt;
+          frame_end.rot = frame_end.rot * Exp(frame_end.omg, dt);
+          frame_end.stamp = lidar_end_time;
+          processFullCloudSegmentWithSnapshot(frame_end);
+          publish_odometry(pub_odom_aft_mapped_, tf_broadcaster_, &frame_end);
+        }
       }
       publishAccumulatedFullCloudWorld(pub_laser_cloud_full_world_, lidar_end_time);
       if (statistics_enabled) {

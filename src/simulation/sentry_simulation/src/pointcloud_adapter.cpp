@@ -141,17 +141,19 @@ PointCloudAdapter::PointCloudAdapter(const rclcpp::NodeOptions & options)
     declare_parameter<std::string>("ground_truth_topic", "/sim/ground_truth/odom"),
     rclcpp::SensorDataQoS(),
     std::bind(&PointCloudAdapter::ground_truth_callback, this, std::placeholders::_1));
+  // These large organized clouds must survive fragmentation to retain four-way
+  // timestamp matches. parameter_bridge offers reliable publishers on all four.
   left_front_subscription_ = create_subscription<sensor_msgs::msg::PointCloud2>(left_front_input_topic,
-    rclcpp::SensorDataQoS(),
+    rclcpp::SensorDataQoS().reliable(),
     std::bind(&PointCloudAdapter::left_front_cloud_callback, this, std::placeholders::_1));
   left_rear_subscription_ = create_subscription<sensor_msgs::msg::PointCloud2>(left_rear_input_topic,
-    rclcpp::SensorDataQoS(),
+    rclcpp::SensorDataQoS().reliable(),
     std::bind(&PointCloudAdapter::left_rear_cloud_callback, this, std::placeholders::_1));
   right_front_subscription_ = create_subscription<sensor_msgs::msg::PointCloud2>(right_front_input_topic,
-    rclcpp::SensorDataQoS(),
+    rclcpp::SensorDataQoS().reliable(),
     std::bind(&PointCloudAdapter::right_front_cloud_callback, this, std::placeholders::_1));
   right_rear_subscription_ = create_subscription<sensor_msgs::msg::PointCloud2>(right_rear_input_topic,
-    rclcpp::SensorDataQoS(),
+    rclcpp::SensorDataQoS().reliable(),
     std::bind(&PointCloudAdapter::right_rear_cloud_callback, this, std::placeholders::_1));
 }
 

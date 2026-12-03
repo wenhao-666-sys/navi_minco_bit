@@ -1,0 +1,36 @@
+{
+  "navigation_requested": true,
+  "goal": [
+    9.8,
+    7.3
+  ],
+  "events": [
+    {
+      "kind": "goal_sent",
+      "ros_time": 10.0
+    },
+    {
+      "kind": "goal_accepted",
+      "ros_time": 10.001000000000001
+    },
+    {
+      "kind": "reference_frozen",
+      "ros_time": 10.052000000000001
+    },
+    {
+      "kind": "target_started",
+      "ros_time": 10.053
+    },
+    {
+      "kind": "navigation_result",
+      "ros_time": 32.778,
+      "status": 4
+    },
+    {
+      "kind": "target_stop_requested",
+      "ros_time": 34.778
+    }
+  ],
+  "navigation_status": 4,
+  "completion": "navigation_result"
+}

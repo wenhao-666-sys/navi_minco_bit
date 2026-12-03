@@ -1,0 +1,12 @@
+{
+  "rogmap_dense_optimization_simulation_summary.json": "d68a297329180f11382430d75a37323617fff7ee298e44970db60949cc6fc580",
+  "rogmap_optimization_simulation_summary.json": "3727b5ec80fdf8d9b67fe4b06af696eb3be06f308d2e52bebbca085080af0f82",
+  "simulation_commands.json": "8a503a247829da1ac20a96a0887c2e7a80dc11432db058bb34baaa87d6a88e08",
+  "evidence_sha256.json": "2295b5029b664f3ec0449614a7319d76283837c8d62c52bd50f9234f025233ed",
+  "after_sha256.json": "b10f578b38e2fd0aff1ce7f1bb2e121938c7affb32191408b4d46308851ff9fa",
+  "cleanup.json": "c3467b855941b02315e5123c57b9195354c50e981f4ad63a5cad94887601dada",
+  "simulation_driver.json": "304848737110cfcc54b5eea475eb35d7a975168cf3fe6c2f9814413e746f2619",
+  "test_exit_codes.json": "ebd6d819521e72629f71fe4921facf0a9be16ea85ff4ddeef7b464fd942786a9",
+  "benchmark_summary.json": "ab328ac4a541ec56a184ad167fcba99936198198666e97612f507715f39324af",
+  "simulation_evaluation.json": "886681a29fe64d4b914e84e1998c4a7f9bec8d3233b7537d15b714d36c6da738"
+}

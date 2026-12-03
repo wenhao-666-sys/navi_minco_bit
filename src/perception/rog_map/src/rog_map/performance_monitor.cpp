@@ -83,6 +83,7 @@ void PerformanceMonitor::configure(const PerformanceConfig & config)
   resetWindow(0.0);
   detailed_csv_rows_ = 0;
   summary_csv_rows_ = 0;
+  dynamic_csv_rows_ = 0;
 
   if (!config_.enable) {
     return;
@@ -254,6 +255,31 @@ void PerformanceMonitor::close()
     summary_csv_.flush();
     summary_csv_.close();
   }
+  if (dynamic_csv_.is_open()) {
+    dynamic_csv_.flush();
+    dynamic_csv_.close();
+  }
+}
+
+void PerformanceMonitor::observeDynamicUpdate(
+  const RuntimeStats & stats, bool cloud_update, double total_ms)
+{
+  if (!detailedCsvEnabled()) { return; }
+  std::lock_guard<std::mutex> lock(mutex_);
+  // Keep clock-only maintenance separate from actual input-frame statistics.
+  // No extra configuration or file is introduced when dynamic mode is off.
+  if (!dynamic_csv_.is_open()) {
+    dynamic_csv_.open(config_.detailed_csv_path + ".dynamic.csv", std::ios::out | std::ios::trunc);
+    if (!dynamic_csv_.is_open()) { return; }
+    writeCsvLine(dynamic_csv_, {"stamp_ros", "stamp_steady_ns", "cloud_update",
+      "fusion_time_ms", "geometry_field_time_ms", "planning_field_time_ms",
+      "query_time_ms", "total_time_ms"});
+  }
+  writeCsvLine(dynamic_csv_, {num(stats.stamp), std::to_string(steadyNowNs()),
+    cloud_update ? "1" : "0", num(stats.dynamic_fusion_time_ms),
+    num(stats.geometry_field_time_ms), num(stats.field_time),
+    num(stats.query_refresh_time), num(total_ms)});
+  flushIfNeeded(dynamic_csv_, dynamic_csv_rows_);
 }
 
 void PerformanceMonitor::addElapsed(double RuntimeStats::*field, double elapsed_ms)
@@ -292,7 +318,13 @@ void PerformanceMonitor::writeDetailedHeader()
       "reason_thin_surface",
       "reason_solid_vertical_wall",
       "reason_hollow_tunnel",
-      "reason_ambiguous_occupied"});
+      "reason_ambiguous_occupied",
+      "dynamic_extract_time_ms",
+      "dynamic_candidate_count",
+      "dynamic_fusion_time_ms",
+      "geometry_field_time_ms",
+      "cloud_callback_count", "valid_cloud_count", "cloud_queue_delay_ms", "odom_age_ms",
+      "dropped_cloud_empty_count", "dropped_cloud_no_odom_count", "dropped_cloud_odom_timeout_count"});
 }
 
 void PerformanceMonitor::writeSummaryHeader()
@@ -344,7 +376,13 @@ void PerformanceMonitor::writeDetailedRow(const RuntimeStats & s)
       num(s.projection_thin_surface_count),
       num(s.projection_vertical_wall_count),
       num(s.projection_hollow_tunnel_count),
-      num(s.projection_ambiguous_occupied_count)});
+      num(s.projection_ambiguous_occupied_count),
+      num(s.dynamic_extract_time_ms),
+      num(s.dynamic_candidate_count),
+      num(s.dynamic_fusion_time_ms),
+      num(s.geometry_field_time_ms),
+      num(s.cloud_callback_count), num(s.valid_cloud_count), num(s.cloud_queue_delay_ms), num(s.odom_age_ms),
+      num(s.dropped_cloud_empty_count), num(s.dropped_cloud_no_odom_count), num(s.dropped_cloud_odom_timeout_count)});
   flushIfNeeded(detailed_csv_, detailed_csv_rows_);
 }
 

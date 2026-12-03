@@ -186,7 +186,8 @@ void MincoPlanner::rebuildModeDependentQueries()
     return;
   }
 
-  mode_context_->rebuildQueries(rog_query_raw_, costmap_ros_.get(), tf_, clock_, logger_);
+  mode_context_->rebuildQueries(rog_query_raw_, costmap_ros_.get(), tf_, clock_, logger_,
+    rog_map_ros_ ? rog_map_ros_->getGeometryQueryInterface() : nullptr);
   map_ = mode_context_->dynamicQuery();
 
   if (global_path_searcher_) {
@@ -194,20 +195,20 @@ void MincoPlanner::rebuildModeDependentQueries()
   }
   if (astar_planner_) {
     astar_planner_->setMap(mode_context_->globalQuery());
-    astar_planner_->setESDFQuery(mode_context_->dynamicQuery());
+    astar_planner_->setESDFQuery(mode_context_->collisionQuery());
   }
   if (smac_planner_) {
     smac_planner_->setMap(mode_context_->globalQuery());
-    smac_planner_->setESDFQuery(mode_context_->dynamicQuery());
+    smac_planner_->setESDFQuery(mode_context_->collisionQuery());
   }
   if (minco_optimizer_) {
     minco_optimizer_->setMap(mode_context_->dynamicQuery());
   }
   if (corridor_gen_) {
-    corridor_gen_->setMap(mode_context_->dynamicQuery());
+    corridor_gen_->setMap(mode_context_->collisionQuery());
   }
   if (safety_checker_) {
-    safety_checker_->setQuery(mode_context_->dynamicQuery());
+    safety_checker_->setQuery(mode_context_->collisionQuery());
   }
 
   RCLCPP_INFO(logger_, "[MincoPlanner] Rebuilt mode-dependent map queries after raw ROGMap update.");
@@ -229,7 +230,8 @@ void MincoPlanner::initPlannerMode(
   mode_params_.exploration_prefer_goal_direction = exploration_prefer_goal_direction_;
 
   mode_context_ = std::make_unique<PlannerModeContext>();
-  mode_context_->configure(mode_params_, rog_query_raw_, costmap_ros_.get(), tf_, clock_, logger_);
+  mode_context_->configure(mode_params_, rog_query_raw_, costmap_ros_.get(), tf_, clock_, logger_,
+    rog_map_ros_ ? rog_map_ros_->getGeometryQueryInterface() : nullptr);
 
   planning_frame_ = mode_context_->planningFrame();
   output_frame_ = mode_context_->outputFrame();
@@ -274,6 +276,10 @@ void MincoPlanner::configure(const nav2_util::LifecycleNode::WeakPtr & parent,
   configureMincoPerfLogging(node, prefix);
 
   // --- General config --------------------------------------------------------
+
+  nav2_util::declare_parameter_if_not_declared(
+    node, prefix + "dynamic_prediction_soft_only", rclcpp::ParameterValue(false));
+  node->get_parameter(prefix + "dynamic_prediction_soft_only", mode_params_.prediction_soft_only);
 
   std::string planner_mode_param = "PRIORMAP";
   nav2_util::declare_parameter_if_not_declared(
@@ -499,12 +505,12 @@ void MincoPlanner::configure(const nav2_util::LifecycleNode::WeakPtr & parent,
   // --- Components / publishers / timers -------------------------------------
 
   const auto global_query = mode_context_ ? mode_context_->globalQuery() : nullptr;
-  const auto dynamic_query = mode_context_ ? mode_context_->dynamicQuery() : nullptr;
+  const auto collision_query = mode_context_ ? mode_context_->collisionQuery() : nullptr;
   const unsigned int init_size_x = global_query ? global_query->sizeX() : 1U;
   const unsigned int init_size_y = global_query ? global_query->sizeY() : 1U;
   astar_planner_ = std::make_unique<Astar>(init_size_x, init_size_y);
   astar_planner_->setMap(global_query);
-  astar_planner_->setESDFQuery(dynamic_query);
+  astar_planner_->setESDFQuery(collision_query);
   astar_planner_->setCollisionDistance(collision_dist);
 
   if (use_smac_) {
@@ -512,7 +518,7 @@ void MincoPlanner::configure(const nav2_util::LifecycleNode::WeakPtr & parent,
     smac_planner_->configure(node, costmap_ros_, prefix);
     smac_planner_->setParameters(allow_unknown_, 1000000, tolerance_);
     smac_planner_->setMap(global_query);
-    smac_planner_->setESDFQuery(dynamic_query);
+    smac_planner_->setESDFQuery(collision_query);
     smac_planner_->setCollisionDistance(collision_dist);
   }
 
@@ -527,7 +533,7 @@ void MincoPlanner::configure(const nav2_util::LifecycleNode::WeakPtr & parent,
 
   safety_checker_ = std::make_unique<TrajectorySafetyChecker>();
   safety_checker_->configure(collision_dist, 0.05, clock_, logger_);
-  safety_checker_->setQuery(dynamic_query);
+  safety_checker_->setQuery(collision_query);
 
   opt_path_pub_ = node->create_publisher<ros_interfaces::msg::MpcPositionCommand>(
     "/opt_path", rclcpp::QoS(rclcpp::KeepLast(1)));
@@ -562,7 +568,7 @@ void MincoPlanner::configure(const nav2_util::LifecycleNode::WeakPtr & parent,
   minco_optimizer_->setMap(mode_context_ ? mode_context_->dynamicQuery() : nullptr);
 
   corridor_gen_ = std::make_shared<SimpleCorridorGenerator>();
-  corridor_gen_->setMap(mode_context_ ? mode_context_->dynamicQuery() : nullptr);
+  corridor_gen_->setMap(mode_context_ ? mode_context_->collisionQuery() : nullptr);
   corridor_gen_->setSafetyMargins(corridor_robot_radius, corridor_extra_margin);
 
   backup_opt_ = std::make_unique<traj_opt::BackupTrajOpt>();
@@ -957,6 +963,15 @@ bool MincoPlanner::ReplanLocal(const geometry_msgs::msg::PoseStamped & current_p
     }
   }
   auto finish = [&](bool success, const std::string & reason) {
+    if (!success && rog_map_ros_ && rog_map_ros_->dynamicSafetyEnabled() &&
+        !isTrajSafe() && opt_path_pub_) {
+      // Invalidate the controller cache when a safe replacement is unavailable.
+      // An empty existing /opt_path message carries no invented brake trajectory.
+      ros_interfaces::msg::MpcPositionCommand stop;
+      stop.header.frame_id = output_frame_;
+      stop.header.stamp = clock_->now();
+      opt_path_pub_->publish(stop);
+    }
     if (perf) {
       perf->success = success;
       perf->failure_reason = success ? "NONE" : reason;
@@ -977,6 +992,11 @@ bool MincoPlanner::ReplanLocal(const geometry_msgs::msg::PoseStamped & current_p
     }
     return success;
   };
+
+  if (rog_map_ros_ && rog_map_ros_->dynamicSafetyEnabled() && !rog_map_ros_->dynamicInputFresh()) {
+    is_traj_safe_.store(false);
+    return finish(false, "DYNAMIC_INPUT_STALE");
+  }
 
   if (!minco_optimizer_ || !mode_context_ || !local_path_processor_) {
     return finish(false, "OPTIMIZER_FAILED");
@@ -1676,6 +1696,25 @@ bool MincoPlanner::checkCollision()
     return true;
   }
 
+  if (rog_map_ros_ && rog_map_ros_->dynamicSafetyEnabled()) {
+    geometry_msgs::msg::PoseStamped pose;
+    if (!getRobotPose(pose)) { return false; }
+    const Eigen::Vector3d current(pose.pose.position.x, pose.pose.position.y, 0.0);
+    if (!safety_checker_->checkPoint(current)) { return false; }
+    // A newly observed obstacle behind the robot must not invalidate executed
+    // history forever. MPC advances along the reference by position; use the
+    // nearest current reference point rather than assuming perfect time tracking.
+    double begin = 0.0, best = std::numeric_limits<double>::infinity();
+    for (double t = 0.0; t <= dur; t += 0.05) {
+      const double distance = (traj_snapshot.getPos(t) - current).squaredNorm();
+      if (distance < best) { best = distance; begin = t; }
+    }
+    if (begin > 1e-6 && begin < dur - 1e-6) {
+      traj_opt::Trajectory remaining;
+      if (!traj_snapshot.getPartialTrajectoryByTime(begin, dur, remaining)) { return false; }
+      return safety_checker_->checkTrajectory(remaining);
+    }
+  }
   return safety_checker_->checkTrajectory(traj_snapshot);
 }
 
@@ -1698,13 +1737,23 @@ void MincoPlanner::safetyTimerCallback()
   if (!active_.load()) {
     return;
   }
-  const bool safe = checkCollision();
+  const bool fresh = !rog_map_ros_ || !rog_map_ros_->dynamicSafetyEnabled() || rog_map_ros_->dynamicInputFresh();
+  const bool safe = fresh && checkCollision();
+  if (!safe && rog_map_ros_ && rog_map_ros_->dynamicSafetyEnabled() && opt_path_pub_) {
+    // Also cover failed global search / FSM branches that never reach
+    // ReplanLocal(): an unsafe cached reference must not keep driving MPC.
+    ros_interfaces::msg::MpcPositionCommand stop;
+    stop.header.frame_id = output_frame_;
+    stop.header.stamp = clock_->now();
+    opt_path_pub_->publish(stop);
+  }
   if (!safe) {
     is_traj_safe_.store(false);
     auto node = node_.lock();
     if (node) {
       RCLCPP_WARN_THROTTLE(
-        logger_, *node->get_clock(), 2000, "[MincoPlanner] Trajectory collision detected.");
+        logger_, *node->get_clock(), 2000, "[MincoPlanner] %s",
+        fresh ? "Trajectory collision detected." : "Dynamic cloud input stale; invalidating controller reference.");
     }
     return;
   }

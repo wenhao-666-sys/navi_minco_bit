@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.8)
 project(sentry_simulation)
 
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
@@ -38,7 +42,20 @@ target_include_directories(MecanumDrive2 PRIVATE plugins/mecanum_drive2)
 target_link_libraries(MecanumDrive2
   ignition-gazebo6::ignition-gazebo6)
 
+add_library(DynamicObstacleMotion SHARED plugins/dynamic_obstacle/DynamicObstacleMotion.cc)
+target_compile_features(DynamicObstacleMotion PRIVATE cxx_std_17)
+target_link_libraries(DynamicObstacleMotion ignition-gazebo6::ignition-gazebo6
+  ignition-transport11::ignition-transport11 ignition-msgs8::ignition-msgs8)
+
 ament_python_install_package(${PROJECT_NAME})
+install(PROGRAMS sentry_simulation/dynamic_test_control.py
+  DESTINATION lib/${PROJECT_NAME} RENAME sentry_dynamic_test_control)
+install(PROGRAMS sentry_simulation/dynamic_evaluation.py
+  DESTINATION lib/${PROJECT_NAME} RENAME sentry_dynamic_evaluation)
+install(PROGRAMS sentry_simulation/dynamic_test_run.py
+  DESTINATION lib/${PROJECT_NAME} RENAME sentry_dynamic_test_run)
+install(PROGRAMS sentry_simulation/dynamic_test_suite.py
+  DESTINATION lib/${PROJECT_NAME} RENAME sentry_dynamic_test_suite)
 install(PROGRAMS sentry_simulation/cmd_vel_adapter.py
   DESTINATION lib/${PROJECT_NAME}
   RENAME sentry_sim_cmd_adapter)
@@ -51,6 +68,7 @@ install(TARGETS pointcloud_adapter_component
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION bin)
 install(TARGETS MecanumDrive2 LIBRARY DESTINATION plugins)
+install(TARGETS DynamicObstacleMotion LIBRARY DESTINATION plugins)
 install(DIRECTORY behavior_tree config launch maps resource
   DESTINATION share/${PROJECT_NAME})
 install(FILES ../README.md ../THIRD_PARTY_NOTICES.md
@@ -66,6 +84,8 @@ if(BUILD_TESTING)
   ament_add_pytest_test(simulation_kinematics test/test_kinematics.py)
   ament_add_pytest_test(simulation_imu_filter test/test_imu_filter.py)
   ament_add_pytest_test(simulation_contract test/test_simulation_contract.py)
+  ament_add_pytest_test(dynamic_evaluation test/test_dynamic_evaluation.py)
+  ament_add_pytest_test(dynamic_trial_cleanup test/test_dynamic_test_suite.py)
 endif()
 
 ament_package()

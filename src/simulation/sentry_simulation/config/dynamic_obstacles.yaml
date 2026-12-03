@@ -1,0 +1,49 @@
+# Overlay on nav2_sim.yaml. Base simulation and real-vehicle defaults are unchanged.
+bt_navigator:
+  ros__parameters:
+    # Dedicated instrumented trials: allow DDS/executor scheduling beyond the
+    # base 20ms acknowledgement budget; this does not change replanning rate.
+    default_server_timeout: 500
+controller_server:
+  ros__parameters:
+    FollowPath:
+      # Translation-only omni trials: existing base_link yaw is fixed while
+      # physical body yaw changes. Do not benchmark avoidance with that known
+      # heading-reference mismatch feeding unbounded physical rotation.
+      omega_min: 0.0
+      omega_max: 0.0
+planner_server:
+  ros__parameters:
+    MincoPlanner:
+      minco_optimizer:
+        # Soft optimization needs slack above the actual hard rejection
+        # threshold; equal thresholds reject trajectories near a soft minimum.
+        safe_dist: 0.65
+        collision_dist: 0.45
+      rog_map:
+        dynamic:
+          enable: true
+          ever_free_frames: 5
+          transient_ttl_sec: 0.25
+          static_promote_sec: 2.5
+          max_hit_gap_sec: 0.2
+          flat_ground_z: -0.3  # camera_init; virtual lidar starts 0.3m above flat ground.
+          ground_margin: 0.15
+          max_height: 2.0
+          max_detection_range: 10.0
+          input_max_age_sec: 0.4  # Independent of bounded target occlusion hold.
+          points_topic: /perception/dynamic_points
+          obstacles_topic: /perception/dynamic_obstacles
+          prediction:
+            enable: true
+            horizon_sec: 0.5
+            min_speed: 0.25
+            max_speed: 4.0
+            max_state_age_sec: 0.8
+            # Simulation-only calibration allowance: real base_link offset
+            # (.06994,-.23215) plus SDF fusion origin (0,-.2) puts the chassis
+            # centre ~.438m from the navigation point. Existing safe_dist=.45
+            # covers the .387m enclosing robot radius but not this offset.
+            # .40 + .45 >= .438 + .387; no second full robot-radius inflation.
+            geometry_margin: 0.4
+            uncertainty_margin: 0.05

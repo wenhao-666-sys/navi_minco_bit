@@ -53,6 +53,8 @@ class QueryAdapter : public MapQueryInterface
 public:
   void update(
     const std::shared_ptr<const MapSnapshot> & snapshot, const std::shared_ptr<DynamicLayer> & field);
+  void updateGeometry(const std::shared_ptr<const MapSnapshot> & planning_snapshot,
+    const std::vector<uint8_t> & geometry_values, const std::shared_ptr<DynamicLayer> & geometry_field);
 
   bool worldToMap(double wx, double wy, unsigned int & mx, unsigned int & my) const override;
   void mapToWorld(unsigned int mx, unsigned int my, double & wx, double & wy) const override;

@@ -209,8 +209,11 @@ void ProjectionLayer::updateFull(int width,
   }
   current_config_ = config;
 
-  for (int y = 0; y < height_; ++y) {
-    for (int x = 0; x < width_; ++x) {
+  // ROG's backing volume stores z fastest, then y, then x. Classification
+  // reads only this column and its previous cell; neighborhood filters run
+  // after all columns, so the scan can follow the volume's storage order.
+  for (int x = 0; x < width_; ++x) {
+    for (int y = 0; y < height_; ++y) {
       updateOneCell(x, y, now, config, scanner);
     }
   }

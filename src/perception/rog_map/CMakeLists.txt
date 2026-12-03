@@ -25,6 +25,7 @@ find_package(PCL REQUIRED)
 find_package(OpenMP)
 
 find_package(rclcpp REQUIRED)
+find_package(ros_interfaces REQUIRED)
 find_package(rclcpp_lifecycle REQUIRED)
 find_package(nav2_util REQUIRED)
 find_package(std_msgs REQUIRED)
@@ -66,6 +67,7 @@ target_include_directories(${library_name}
 )
 
 ament_target_dependencies(${library_name}
+        ros_interfaces
         rclcpp
         rclcpp_lifecycle
         nav2_util
@@ -106,6 +108,7 @@ install(DIRECTORY config/
 ament_export_include_directories(include)
 ament_export_libraries(${library_name})
 ament_export_dependencies(
+        ros_interfaces
         rclcpp
         rclcpp_lifecycle
         nav2_util
@@ -119,5 +122,16 @@ ament_export_dependencies(
         tf2_ros
         yaml_cpp_vendor
 )
+
+if(BUILD_TESTING)
+        enable_testing()
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        add_executable(test_update_equivalence test/test_update_equivalence.cpp)
+        target_link_libraries(test_update_equivalence ${library_name})
+        add_test(NAME update_equivalence
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_update_equivalence.py
+                        $<TARGET_FILE:test_update_equivalence>)
+        set_tests_properties(update_equivalence PROPERTIES TIMEOUT 240)
+endif()
 
 ament_package()

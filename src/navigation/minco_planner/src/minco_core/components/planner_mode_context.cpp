@@ -1,6 +1,7 @@
 #include "minco_core/components/planner_mode_context.hpp"
 
 #include <cctype>
+#include <stdexcept>
 
 namespace minco_planner {
 
@@ -9,7 +10,8 @@ void PlannerModeContext::configure(const PlannerModeParams & params,
   nav2_costmap_2d::Costmap2DROS * costmap_ros,
   const std::shared_ptr<tf2_ros::Buffer> & tf,
   rclcpp::Clock::SharedPtr clock,
-  const rclcpp::Logger & logger)
+  const rclcpp::Logger & logger,
+  const std::shared_ptr<rog_map::MapQueryInterface> & raw_geometry_query)
 {
   params_ = params;
   map_frame_ = params_.map_frame.empty() ? "map" : params_.map_frame;
@@ -45,15 +47,20 @@ void PlannerModeContext::configure(const PlannerModeParams & params,
   }
 
   clock_ = std::move(clock);
-  rebuildQueries(raw_rog_query, costmap_ros, tf, clock_, logger);
+  rebuildQueries(raw_rog_query, costmap_ros, tf, clock_, logger, raw_geometry_query);
 }
 
 void PlannerModeContext::rebuildQueries(const std::shared_ptr<rog_map::MapQueryInterface> & raw_rog_query,
   nav2_costmap_2d::Costmap2DROS * costmap_ros,
   const std::shared_ptr<tf2_ros::Buffer> & tf,
   rclcpp::Clock::SharedPtr clock,
-  const rclcpp::Logger & logger)
+  const rclcpp::Logger & logger,
+  const std::shared_ptr<rog_map::MapQueryInterface> & raw_geometry_query)
 {
+  if (params_.prediction_soft_only && !raw_geometry_query) {
+    throw std::invalid_argument("prediction_soft_only requires an active dynamic geometry query");
+  }
+  const auto raw_collision = params_.prediction_soft_only ? raw_geometry_query : raw_rog_query;
   if (mode_ == PlannerMode::PRIORMAP) {
     global_query_ = nullptr;
     if (costmap_ros && costmap_ros->getCostmap()) {
@@ -62,11 +69,14 @@ void PlannerModeContext::rebuildQueries(const std::shared_ptr<rog_map::MapQueryI
     dynamic_query_ = raw_rog_query ? std::make_shared<FrameAwareRogQuery>(
                                        raw_rog_query, tf, map_frame_, rog_frame_, clock, logger)
                                    : nullptr;
+    collision_query_ = params_.prediction_soft_only ? std::make_shared<FrameAwareRogQuery>(
+      raw_collision, tf, map_frame_, rog_frame_, clock, logger) : dynamic_query_;
     sparsify_query_ = global_query_;
   } else {
-    global_query_ = raw_rog_query;
+    global_query_ = raw_collision;
     dynamic_query_ = raw_rog_query;
-    sparsify_query_ = raw_rog_query;
+    collision_query_ = raw_collision;
+    sparsify_query_ = raw_collision;
   }
 }
 

@@ -126,11 +126,16 @@ namespace rog_map {
             return query_;
         }
 
+        std::shared_ptr<MapQueryInterface> getGeometryQueryInterface() const {
+            return geometry_query_;
+        }
+
     protected:
 
         std::shared_ptr<ProjectionLayer> layer_;
         std::shared_ptr<DynamicLayer> field_;
         std::shared_ptr<QueryAdapter> query_;
+        std::shared_ptr<QueryAdapter> geometry_query_;
         std::unique_ptr<PerformanceMonitor> performance_monitor_;
         uint64_t projection_sequence_{0};
         uint64_t mask_sequence_{0};
@@ -143,8 +148,17 @@ namespace rog_map {
         std::vector<uint8_t> fused_projection_mask_;
         std::vector<uint8_t> fused_projection_values_;
         std::vector<uint8_t> prior_projection_mask_;
+        std::vector<uint8_t> current_dynamic_mask_, prediction_dynamic_mask_, geometry_fused_mask_;
+        std::vector<uint8_t> geometry_fused_values_;
+        std::shared_ptr<DynamicLayer> geometry_field_;
+        std::mutex dynamic_overlay_mutex_;
+        std::mutex dynamic_boxes_mutex_;
+        std::vector<DynamicBox> dynamic_boxes_;
+        std::int64_t last_dynamic_clock_ns_{0};
+        bool maintainDynamicLayer(std::int64_t now_ns);
 
-        void updateMapInternal(const PointCloud& cloud, const Pose& pose);
+        void updateMapInternal(const PointCloud& cloud, const Pose& pose,
+                               std::int64_t observation_ns = 0);
 
         void refreshLayers();
 

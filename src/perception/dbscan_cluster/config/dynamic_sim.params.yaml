@@ -1,0 +1,42 @@
+dbscan_cluster_node:
+  ros__parameters:
+    use_sim_time: true
+    topics:
+      input: /perception/dynamic_points
+      output: /perception/dynamic_obstacles
+      markers: /perception/dynamic_obstacles_vis
+    tracking:
+      model: constant_velocity
+      frame: camera_init
+      robot_frame: body
+      input_max_age_sec: 0.4  # Bounded sensor-time TF retry; independent of occlusion hold.
+    cluster:
+      # Evidence was already gated above the explicitly configured flat ground.
+      z_min: -10.0
+      z_max: 10.0
+      max_detection_range: 10.0
+      leaf_size: 0.05
+      cluster_tolerance: 0.25
+      dbscan_min_points: 4  # XY KD-tree distance; includes the query point itself.
+      min_cluster_size: 8
+      max_cluster_size: 1000
+      # A single visible face has near-zero PCA thickness. Keep it with the
+      # existing 1cm numerical box floor; 8cm on all axes rejected real returns.
+      min_valid_size: 0.01  # All three OBB edges, metres; not inferred full size.
+      max_valid_size: 3.0
+    tracker:
+      cv:
+        acceleration_spectral_density: 1.0  # continuous white acceleration, m^2/s^3
+        position_variance: 0.01  # each observed position axis, m^2
+        chi_square_gate: 9.210340371976184  # 2 DOF, 99%
+        distance_gate: 0.75
+        max_age_sec: 0.8  # Measured valid-observation gaps reached 0.7s.
+        reset_gap_sec: 1.5
+        max_missed_frames: 3
+        dynamic_speed: 0.25
+        dynamic_displacement: 0.20
+        motion_window_sec: 0.8
+        confirmation_frames: 3
+        stop_frames: 3
+        size_alpha: 0.2
+        orientation_alpha: 0.2

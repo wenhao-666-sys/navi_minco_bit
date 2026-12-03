@@ -161,6 +161,7 @@ private:
 
   // 默认参数
   std::string map_frame_;
+  bool accept_initial_pose_ = false;
   bool visualization_en_ = true;             // 是否启用可视化
   std::string source_cloud_topic_;           // 激光雷达点云话题
   double alignment_frequency_;               // 地图对齐(GICP)低频执行频率

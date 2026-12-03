@@ -1,5 +1,8 @@
 #pragma once
 
+#include <fstream>
+#include <deque>
+
 #include <geometry_msgs/msg/pose_array.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <ros_interfaces/msg/dynamic_obstacle.hpp>
@@ -12,6 +15,7 @@
 
 #include "dbscan_cluster.hpp"
 #include "kalman_tracker.hpp"
+#include "constant_velocity_tracker.hpp"
 
 namespace DBSCANCluster {
 
@@ -29,6 +33,19 @@ public:
 private:
   void pointCloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg);
   void visionCallback(const geometry_msgs::msg::PoseArray::ConstSharedPtr msg);
+  void initializeCv();
+  void cvCloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr & msg);
+  void processCvPending();
+  bool processCvCloud(const sensor_msgs::msg::PointCloud2::ConstSharedPtr & msg);
+  void publishCv(std::int64_t state_ns);
+  bool cv_mode_{false};
+  std::string tracking_frame_, robot_frame_;
+  ConstantVelocityTracker cv_tracker_;
+  rclcpp::TimerBase::SharedPtr cv_timer_;
+  std::int64_t last_cv_clock_ns_{0}, last_cv_observation_ns_{0}, last_cv_publish_ns_{0};
+  std::ofstream cv_performance_;
+  std::deque<sensor_msgs::msg::PointCloud2::ConstSharedPtr> cv_pending_;
+  double cv_input_max_age_{0.4};
 
   DBSCANClusterAlg cluster_alg_;
   KalmanTracker tracker_alg_;

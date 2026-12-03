@@ -57,6 +57,10 @@ void ROGMap::init()
 
   layer_ = std::make_shared<ProjectionLayer>();
   field_ = std::make_shared<DynamicLayer>();
+  if (cfg_.dynamic_enable) {
+    geometry_field_ = std::make_shared<DynamicLayer>();
+    geometry_query_ = std::make_shared<QueryAdapter>();
+  }
   query_ = std::make_shared<QueryAdapter>();
   performance_monitor_ = std::make_unique<PerformanceMonitor>();
   PerformanceConfig perf_cfg;
@@ -305,8 +309,11 @@ void ROGMap::updateMap(const PointCloud & cloud, const Pose & pose)
   updateMapInternal(cloud, pose);
 }
 
-void ROGMap::updateMapInternal(const PointCloud & cloud, const Pose & pose)
+void ROGMap::updateMapInternal(const PointCloud & cloud, const Pose & pose,
+  std::int64_t observation_ns)
 {
+  observation_stamp_ns_ = observation_ns > 0 ? observation_ns :
+    static_cast<std::int64_t>(getSystemWalltimeNow() * 1.0e9);
   const Pose & sensor_pose = pose;
   Vec3f map_center_pos = sensor_pose.first;
   if (cfg_.map_center_offset_enable) {
@@ -365,6 +372,9 @@ void ROGMap::updateMapInternal(const PointCloud & cloud, const Pose & pose)
   if (performance_monitor_) {
     performance_monitor_->stats() = runtime_stats_;
     performance_monitor_->observeUpdate(runtime_stats_);
+    if (cfg_.dynamic_enable) {
+      performance_monitor_->observeDynamicUpdate(runtime_stats_, true, runtime_stats_.total_update_time);
+    }
   }
 }
 
@@ -449,34 +459,26 @@ void ROGMap::refreshLayers()
   runtime_stats_.projection_dirty_over_ratio = dirty_over_ratio ? 1.0 : 0.0;
 
   const auto projection_start = std::chrono::steady_clock::now();
-  auto rawGridType = [this](const Vec3i & id_g) -> GridType {
-    if (!insideLocalMap(id_g)) {
-      return GridType::OUT_OF_MAP;
-    }
-    const int hash_id = getHashIndexFromGlobalIndex(id_g);
-    if (hash_id < 0 || hash_id >= static_cast<int>(occupancy_buffer_.size())) {
-      return GridType::OUT_OF_MAP;
-    }
-    const double ret = occupancy_buffer_[hash_id];
-    if (isKnownFree(ret)) {
-      return GridType::KNOWN_FREE;
-    }
-    if (isOccupied(ret)) {
-      return GridType::OCCUPIED;
-    }
-    return GridType::UNKNOWN;
-  };
-
-  auto scanner = [this, min_id, z_min, z_max, rawGridType](int mx, int my) {
+  const int scan_z_min = std::max(z_min, local_map_bound_min_i_.z());
+  const int scan_z_max = std::min(z_max, local_map_bound_max_i_.z());
+  auto scanner = [this, min_id, scan_z_min, scan_z_max](int mx, int my) {
     ColumnStats stats;
     const int gx = min_id.x() + mx;
     const int gy = min_id.y() + my;
-    for (int gz = z_min; gz <= z_max; ++gz) {
+    if (scan_z_min > scan_z_max || gx < local_map_bound_min_i_.x() ||
+        gx > local_map_bound_max_i_.x() || gy < local_map_bound_min_i_.y() ||
+        gy > local_map_bound_max_i_.y()) { return stats; }
+    // A column is contiguous in physical z except for one circular wrap.
+    // Resolve x/y once, rather than doing three modulos at every voxel.
+    int hash_id = getHashIndexFromGlobalIndex(Vec3i(gx, gy, scan_z_min));
+    const int depth = sc_.map_size_i.z();
+    const int column_base = hash_id - hash_id % depth;
+    for (int gz = scan_z_min; gz <= scan_z_max; ++gz) {
       Vec3i id_g(gx, gy, gz);
-      GridType gt = rawGridType(id_g);
+      const GridType gt = classifyProb(occupancy_buffer_[hash_id]);
       if (gt == GridType::OCCUPIED || gt == GridType::KNOWN_FREE) {
         ++stats.observed_count;
-        stats.last_update_time = std::max(stats.last_update_time, cellLastUpdateTime(id_g));
+        stats.last_update_time = std::max(stats.last_update_time, static_cast<double>(last_update_time_[hash_id]));
       }
       if (gt == GridType::OCCUPIED) {
         ++stats.occupied_count;
@@ -486,8 +488,9 @@ void ROGMap::refreshLayers()
         globalIndexToPos(id_g, pos);
         stats.occupied_z_min_abs = std::min(stats.occupied_z_min_abs, static_cast<double>(pos.z()));
         stats.occupied_z_max_abs = std::max(stats.occupied_z_max_abs, static_cast<double>(pos.z()));
-        stats.last_hit_time = std::max(stats.last_hit_time, cellLastHitTime(id_g));
+        stats.last_hit_time = std::max(stats.last_hit_time, static_cast<double>(last_hit_time_[hash_id]));
       }
+      if (++hash_id == column_base + depth) { hash_id = column_base; }
     }
     return stats;
   };
@@ -620,7 +623,7 @@ void ROGMap::refreshLayers()
   const bool fused_buffer_invalid =
     fused_projection_mask_.size() != layer_->mask().size() ||
     fused_projection_values_.size() != layer_->values().size();
-  const bool need_fuse = layer_updated || prior_changed || fused_buffer_invalid;
+  const bool need_fuse = layer_updated || prior_changed || fused_buffer_invalid || cfg_.dynamic_enable;
   bool mask_changed = false;
   if (need_fuse) {
     const std::vector<uint8_t> old_fused_mask = fused_projection_mask_;
@@ -816,6 +819,90 @@ void ROGMap::rebuildFusedProjection(bool prior_enabled)
     layer_->values(),
     fused_projection_mask_,
     fused_projection_values_);
+
+  if (cfg_.dynamic_enable) {
+    const auto fusion_start = std::chrono::steady_clock::now();
+    runtime_stats_.geometry_field_time_ms = 0.0;
+    std::lock_guard<std::mutex> overlay_lock(dynamic_overlay_mutex_);
+    std::vector<DynamicBox> boxes;
+    {
+      std::lock_guard<std::mutex> lock(dynamic_boxes_mutex_);
+      boxes = dynamic_boxes_;
+    }
+    rasterizeDynamicBoxes(boxes, cfg_.dynamic_prediction, current_update_time_,
+      layer_->width(), layer_->height(), layer_->resolution(), layer_->origin(),
+      current_dynamic_mask_, prediction_dynamic_mask_);
+    std::vector<uint8_t> unobserved_mask(current_dynamic_mask_.size(), 1U);
+    if (dynamic_evidence_) {
+      const auto mark_evidence = [&](const auto & keys, auto & mask) {
+        for (const auto & key : keys) {
+          Vec3f position;
+          globalIndexToPos(Vec3i(key[0], key[1], key[2]), position);
+          const int x = static_cast<int>(std::floor((position.x() - layer_->origin().x()) / layer_->resolution()));
+          const int y = static_cast<int>(std::floor((position.y() - layer_->origin().y()) / layer_->resolution()));
+          const int cells = static_cast<int>(std::min(
+            std::ceil(cfg_.dynamic_prediction.geometry_margin / layer_->resolution()),
+            static_cast<double>(std::max(layer_->width(), layer_->height()))));
+          for (int dy = -cells; dy <= cells; ++dy) {
+            for (int dx = -cells; dx <= cells; ++dx) {
+              if (std::hypot(dx, dy) > cells) { continue; }
+              const int px = x + dx, py = y + dy;
+              if (px >= 0 && py >= 0 && px < layer_->width() && py < layer_->height()) {
+                mask[static_cast<std::size_t>(py) * layer_->width() + px] = 0U;
+              }
+            }
+          }
+        }
+      };
+      mark_evidence(dynamic_evidence_->active(), current_dynamic_mask_);
+      // Preserve UNKNOWN until a real free observation, eviction or reset.
+      // Its traversability follows the existing projection unknown policy.
+      mark_evidence(dynamic_evidence_->unobserved(), unobserved_mask);
+    }
+    auto geometry = mergeDynamicMasks(fused_projection_mask_, fused_projection_values_,
+      current_dynamic_mask_, prediction_dynamic_mask_, unobserved_mask, cfg_.unknown_as_occupied,
+      &geometry_fused_values_);
+    runtime_stats_.dynamic_fusion_time_ms = elapsedMs(fusion_start);
+    if (geometry != geometry_fused_mask_ || !geometry_field_->isValid() ||
+        !geometry_field_->matchesGeometry(layer_->width(), layer_->height(), layer_->resolution(), layer_->origin())) {
+      const auto geometry_start = std::chrono::steady_clock::now();
+      geometry_field_->update(layer_->width(), layer_->height(), layer_->resolution(), layer_->origin(),
+        geometry, cfg_.field_inflation_radius, cfg_.field_max_distance, cfg_.field_min_distance,
+        cfg_.field_clamp_distance_en, parseInterpolationMode(cfg_.field_interpolation));
+      runtime_stats_.geometry_field_time_ms = elapsedMs(geometry_start);
+    }
+    geometry_fused_mask_ = std::move(geometry);
+  }
+}
+
+bool ROGMap::maintainDynamicLayer(std::int64_t now_ns)
+{
+  if (!cfg_.dynamic_enable || !dynamic_evidence_ || now_ns == last_dynamic_clock_ns_) { return false; }
+  // Keep the existing update budget in sensor/ROS time. Slow simulation must
+  // not rebuild the same field hundreds of times per simulated second. Cloud
+  // observations still update immediately; clock rollback bypasses this gate.
+  if (now_ns > last_dynamic_clock_ns_ && now_ns - last_dynamic_clock_ns_ <
+      static_cast<std::int64_t>(cfg_.update_period_ms) * 1000000LL) { return false; }
+  const auto maintenance_start = std::chrono::steady_clock::now();
+  if (last_dynamic_clock_ns_ > 0 && now_ns < last_dynamic_clock_ns_) {
+    dynamic_evidence_->reset();
+    dynamic_frame_ = DynamicEvidence::Frame{};
+    std::lock_guard<std::mutex> lock(dynamic_boxes_mutex_);
+    dynamic_boxes_.clear();
+  } else if (now_ns >= observation_stamp_ns_) {
+    dynamic_evidence_->expire(now_ns);
+  }
+  last_dynamic_clock_ns_ = now_ns;
+  runtime_stats_.stamp = static_cast<double>(now_ns) * 1.0e-9;
+  setUpdateTime(static_cast<double>(now_ns) * 1.0e-9);
+  refreshLayers();
+  const auto query_start = std::chrono::steady_clock::now();
+  refreshQuery();
+  runtime_stats_.query_refresh_time = elapsedMs(query_start);
+  if (performance_monitor_) {
+    performance_monitor_->observeDynamicUpdate(runtime_stats_, false, elapsedMs(maintenance_start));
+  }
+  return true;
 }
 
 void ROGMap::refreshQuery()
@@ -872,6 +959,9 @@ void ROGMap::refreshQuery()
       snapshot->field_clamp_distance = field_->clampDistanceEnabled();
       snapshot->interpolation = field_->interpolationMode();
     }
+  }
+  if (geometry_query_) {
+    geometry_query_->updateGeometry(snapshot, geometry_fused_values_, geometry_field_);
   }
   query_->update(snapshot, field_);
 }

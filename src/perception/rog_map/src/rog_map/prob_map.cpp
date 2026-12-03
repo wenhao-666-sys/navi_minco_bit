@@ -38,28 +38,6 @@ double elapsedMs(const std::chrono::steady_clock::time_point & start)
   return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 }
 
-bool vec3iLess(const Vec3i & a, const Vec3i & b)
-{
-  if (a.x() != b.x()) {
-    return a.x() < b.x();
-  }
-  if (a.y() != b.y()) {
-    return a.y() < b.y();
-  }
-  return a.z() < b.z();
-}
-
-void uniqueVec3i(vec_E<Vec3i> & ids)
-{
-  std::sort(ids.begin(), ids.end(), vec3iLess);
-  ids.erase(std::unique(ids.begin(),
-              ids.end(),
-              [](const Vec3i & a, const Vec3i & b) {
-                return a.x() == b.x() && a.y() == b.y() && a.z() == b.z();
-              }),
-    ids.end());
-}
-
 }  // namespace
 
 void ProbMap::initProbMap()
@@ -127,6 +105,16 @@ void ProbMap::initProbMap()
   raycast_data_.hit_cnt.resize(map_size, 0);
 
   resetLocalMap();
+
+  if (cfg_.dynamic_enable) {
+    DynamicEvidence::Config config;
+    config.ever_free_frames = cfg_.dynamic_ever_free_frames;
+    config.transient_ttl_ns = static_cast<std::int64_t>(cfg_.dynamic_transient_ttl * 1.0e9);
+    config.static_promote_ns = static_cast<std::int64_t>(cfg_.dynamic_static_promote * 1.0e9);
+    config.max_hit_gap_ns = static_cast<std::int64_t>(cfg_.dynamic_max_hit_gap * 1.0e9);
+    dynamic_evidence_ = std::make_unique<DynamicEvidence>(config);
+    dynamic_evidence_->configureLookupCache({{sc_.map_size_i.x(), sc_.map_size_i.y(), sc_.map_size_i.z()}});
+  }
 
   std::cout << GREEN << " -- [ProbMap] Init successfully -- ." << RESET << std::endl;
   printMapInformation();
@@ -350,6 +338,7 @@ void ProbMap::updateProbMap(
   TimeConsuming tc("updateMap", false);
   runtime_stats_ = RuntimeStats{};
   const Vec3f & sensor_pos = sensor_pose.first;
+  dynamic_sensor_position_ = sensor_pos;
   runtime_stats_.input_point_count = cloud.size();
   if (cfg_.map_sliding_en && !insideLocalMap(map_center_pos) &&
       raycast_data_.batch_update_counter == 0) {
@@ -379,14 +368,14 @@ void ProbMap::updateProbMap(
   updateLocalBox(map_center_pos);
   TimeConsuming t_raycast("raycast", false);
   raycastProcess(cloud, sensor_pos);
-  runtime_stats_.raycast_time = t_raycast.stop();
+  runtime_stats_.raycast_time = 1000.0 * t_raycast.stop();
   raycast_data_.batch_update_counter++;
   if (raycast_data_.batch_update_counter >= cfg_.batch_update_size) {
     raycast_data_.batch_update_counter = 0;
     runtime_stats_.cache_count = static_cast<double>(raycast_data_.update_cache_id_g.size());
     TimeConsuming t_update("update", false);
     probabilisticMapFromCache();
-    runtime_stats_.prob_update_time = t_update.stop();
+    runtime_stats_.prob_update_time = 1000.0 * t_update.stop();
     map_empty_ = false;
   }
   runtime_stats_.dirty_column_count_from_probmap = static_cast<double>(dirtyColumnIds().size());
@@ -409,8 +398,10 @@ void ProbMap::updateProbMap(
           Vec3f p(dx, dy, dz);
           if (p.norm() <= cfg_.raycast_range_min) {
             Vec3f pp = sensor_pos + p;
-            int hash_id = getHashIndexFromPos(pp);
-            missPointUpdate(pp, hash_id, 999);
+            Vec3i id_g;
+            posToGlobalIndex(pp, id_g);
+            int hash_id = getHashIndexFromGlobalIndex(id_g);
+            missPointUpdate(id_g, hash_id, 999);
           }
         }
       }
@@ -647,6 +638,9 @@ void ProbMap::resetCell(const int & hash_id)
     posToGlobalIndex(pos, id_g);
     markDirtyColumn(id_g);
     last_hit_time_[hash_id] = 0.0f;
+    if (dynamic_evidence_) {
+      dynamic_evidence_->erase({{id_g.x(), id_g.y(), id_g.z()}});
+    }
     last_update_time_[hash_id] = 0.0f;
     active_flags_[hash_id] = 0U;
   }
@@ -663,15 +657,13 @@ GridType ProbMap::classifyProb(const float & prob) const
   return GridType::UNKNOWN;
 }
 
-void ProbMap::updateCellState(const Vec3f & pos, const GridType & from_type, const GridType & to_type)
+void ProbMap::updateCellState(const Vec3i & id_g, const GridType & from_type, const GridType & to_type)
 {
   if (from_type == to_type) {
     return;
   }
 
   Vec3f center_pos;
-  Vec3i id_g;
-  posToGlobalIndex(pos, id_g);
   globalIndexToPos(id_g, center_pos);
 
   inf_map_->updateGridCounter(center_pos, from_type, to_type);
@@ -692,31 +684,58 @@ void ProbMap::updateCellState(const Vec3f & pos, const GridType & from_type, con
 
 void ProbMap::probabilisticMapFromCache()
 {
+  // Order physical slots, not global keys: the circular map can wrap on any
+  // axis. Keep complete keys so sliding never transfers evidence ownership.
+  auto & candidates = raycast_data_.update_cache_id_g;
+  std::sort(candidates.begin(), candidates.end(),
+    [](const UpdateCandidate & a, const UpdateCandidate & b) { return a.slot < b.slot; });
+  if (dynamic_evidence_) { collectDynamicEvidence(); }
   //    int addr = getHashIndexFromGlobalIndex(Vec3i(41,
   //                                                 -216,
   //                                                 -6));
   //    float ret = occupancy_buffer_[addr];
   //    std::cout << "ret: " << ret << std::endl;
-  while (!raycast_data_.update_cache_id_g.empty()) {
-    Vec3f pos;
-    Vec3i id_g = raycast_data_.update_cache_id_g.front();
-    raycast_data_.update_cache_id_g.pop();
-    Vec3i id_l;
-    globalIndexToLocalIndex(id_g, id_l);
-    int hash_id = getLocalIndexHash(id_l);
-    globalIndexToPos(id_g, pos);
+  for (const auto & candidate : candidates) {
+    const Vec3i & id_g = candidate.id_g;
+    const int hash_id = candidate.slot;
+    if (dynamic_evidence_ && cfg_.l_miss <= 0.0F && raycast_data_.hit_cnt[hash_id] == 0 &&
+        occupancy_buffer_[hash_id] <= cfg_.l_min) {
+      // Saturated FREE + another miss remains saturated FREE. Keep the real
+      // observation timestamp/dirty column, avoiding a world/index round trip.
+      occupancy_buffer_[hash_id] = cfg_.l_min;
+      markDirtyColumn(id_g);
+      last_update_time_[hash_id] = static_cast<float>(current_update_time_);
+      raycast_data_.operation_cnt[hash_id] = 0;
+      continue;
+    }
     if (raycast_data_.hit_cnt[hash_id] > 0) {
-      hitPointUpdate(pos, hash_id, raycast_data_.hit_cnt[hash_id]);
+      hitPointUpdate(id_g, hash_id, raycast_data_.hit_cnt[hash_id]);
     } else {
-      missPointUpdate(pos, hash_id, raycast_data_.operation_cnt[hash_id] - raycast_data_.hit_cnt[hash_id]);
+      missPointUpdate(id_g, hash_id, raycast_data_.operation_cnt[hash_id] - raycast_data_.hit_cnt[hash_id]);
     }
     raycast_data_.hit_cnt[hash_id] = 0;
     raycast_data_.operation_cnt[hash_id] = 0;
   }
+  candidates.clear();
 }
 
-void ProbMap::hitPointUpdate(const Vec3f & pos, const int & hash_id, const int & hit_num)
+void ProbMap::hitPointUpdate(const Vec3i & id_g, const int & hash_id, const int & hit_num)
 {
+  if (dynamic_evidence_) {
+    const auto * evidence = dynamic_evidence_->find({{id_g.x(), id_g.y(), id_g.z()}});
+    if (evidence && evidence->transient && evidence->last_hit_ns == observation_stamp_ns_) {
+      // The independent transient mask gives immediate collision occupancy.
+      // Do not accumulate a moving object's tail in the static probability map.
+      // Invalidate earlier FREE evidence now. TTL removal must expose UNKNOWN,
+      // not silently resurrect the free space that preceded this obstacle.
+      const auto previous = classifyProb(occupancy_buffer_[hash_id]);
+      occupancy_buffer_[hash_id] = (cfg_.l_free + cfg_.l_occ) / 2.0;
+      updateCellState(id_g, previous, GridType::UNKNOWN);
+      last_hit_time_[hash_id] = current_update_time_;
+      last_update_time_[hash_id] = current_update_time_;
+      return;
+    }
+  }
   float & ret = occupancy_buffer_[hash_id];
   GridType from_type = classifyProb(ret);
 
@@ -726,9 +745,7 @@ void ProbMap::hitPointUpdate(const Vec3f & pos, const int & hash_id, const int &
   }
 
   const GridType to_type = classifyProb(ret);
-  updateCellState(pos, from_type, to_type);
-  Vec3i id_g;
-  posToGlobalIndex(pos, id_g);
+  updateCellState(id_g, from_type, to_type);
   markDirtyColumn(id_g);
 
   if (hash_id >= 0 && hash_id < static_cast<int>(last_hit_time_.size())) {
@@ -742,7 +759,7 @@ void ProbMap::hitPointUpdate(const Vec3f & pos, const int & hash_id, const int &
   }
 }
 
-void ProbMap::missPointUpdate(const Vec3f & pos, const int & hash_id, const int & hit_num)
+void ProbMap::missPointUpdate(const Vec3i & id_g, const int & hash_id, const int & hit_num)
 {
   float & ret = occupancy_buffer_[hash_id];
   GridType from_type = classifyProb(ret);
@@ -752,9 +769,7 @@ void ProbMap::missPointUpdate(const Vec3f & pos, const int & hash_id, const int 
   }
 
   const GridType to_type = classifyProb(ret);
-  updateCellState(pos, from_type, to_type);
-  Vec3i id_g;
-  posToGlobalIndex(pos, id_g);
+  updateCellState(id_g, from_type, to_type);
   markDirtyColumn(id_g);
 
   if (hash_id >= 0 && hash_id < static_cast<int>(last_update_time_.size())) {
@@ -834,11 +849,9 @@ bool ProbMap::applyDecay(double now)
       last_update_time_[hash_id] = now;
 
       const GridType to_type = classifyProb(prob);
-      Vec3f pos;
-      hashIdToPos(hash_id, pos);
-      updateCellState(pos, from_type, to_type);
       Vec3i id_g;
-      posToGlobalIndex(pos, id_g);
+      hashIdToGlobalIndex(hash_id, id_g);
+      updateCellState(id_g, from_type, to_type);
       markDirtyColumn(id_g);
 
       changed = true;
@@ -906,7 +919,8 @@ void ProbMap::raycastProcessSerial(const PointCloud & input_cloud, const Vec3f &
   /// Step 1; Raycast and add to update cache.
   const int & cloud_in_size = input_cloud.size();
   // new version of raycasting process
-  auto raycasting_cloud = vec_Vec3f{};
+  auto & raycasting_cloud = raycast_data_.raycasting_cloud;
+  raycasting_cloud.clear();
   raycasting_cloud.reserve(cloud_in_size);
 
   // 1) process all non-inf points, update occupied probability
@@ -1026,10 +1040,9 @@ void ProbMap::raycastProcessParallel(const PointCloud & input_cloud, const Vec3f
     raycast_box_min = raycast_data_.local_update_box_min;
   }
 
-  vec_E<Vec3f> raycasting_cloud;
-  vec_E<Vec3i> hit_ids;
+  auto & raycasting_cloud = raycast_data_.raycasting_cloud;
+  raycasting_cloud.clear();
   raycasting_cloud.reserve(input_cloud.size());
-  hit_ids.reserve(input_cloud.size());
 
   int temperol_cnt{0};
   for (const auto & pcl_p : input_cloud) {
@@ -1051,7 +1064,7 @@ void ProbMap::raycastProcessParallel(const PointCloud & input_cloud, const Vec3f
           continue;
         }
         posToGlobalIndex(p, pt_id_g);
-        hit_ids.push_back(pt_id_g);
+        insertUpdateCandidate(pt_id_g, true);
         runtime_stats_.raycast_used_point_count += 1.0;
         raycast_data_.cache_box_min = raycast_data_.cache_box_min.cwiseMin(p);
         raycast_data_.cache_box_max = raycast_data_.cache_box_max.cwiseMax(p);
@@ -1097,7 +1110,7 @@ void ProbMap::raycastProcessParallel(const PointCloud & input_cloud, const Vec3f
 
     if (update_hit) {
       posToGlobalIndex(p, pt_id_g);
-      hit_ids.push_back(pt_id_g);
+      insertUpdateCandidate(pt_id_g, true);
     }
   }
 
@@ -1106,7 +1119,12 @@ void ProbMap::raycastProcessParallel(const PointCloud & input_cloud, const Vec3f
 #ifdef _OPENMP
   num_threads = std::max(1, cfg_.raycast_num_threads);
 #endif
-  std::vector<RaycastLocalBuffer> local_buffers(static_cast<size_t>(num_threads));
+  auto & local_buffers = raycast_local_buffers_;
+  local_buffers.resize(static_cast<size_t>(num_threads));
+  for (auto & local : local_buffers) {
+    local.miss_counts.resize(occupancy_buffer_.size(), 0U);
+    local.touched_slots.clear();
+  }
 
 #ifdef _OPENMP
 #pragma omp parallel num_threads(num_threads)
@@ -1130,7 +1148,8 @@ void ProbMap::raycastProcessParallel(const PointCloud & input_cloud, const Vec3f
         if (!insideLocalMap(cur_ray_id_g)) {
           break;
         }
-        local.miss_ids.push_back(cur_ray_id_g);
+        const int slot = getHashIndexFromGlobalIndex(cur_ray_id_g);
+        if (local.miss_counts[slot]++ == 0U) { local.touched_slots.push_back(slot); }
       }
     }
   }
@@ -1140,25 +1159,23 @@ void ProbMap::raycastProcessParallel(const PointCloud & input_cloud, const Vec3f
   runtime_stats_.raycast_parallel_time = elapsedMs(parallel_start);
 
   const auto merge_start = std::chrono::steady_clock::now();
-  vec_E<Vec3i> miss_ids;
-  size_t miss_count = 0;
-  for (const auto & local : local_buffers) {
-    miss_count += local.miss_ids.size();
-  }
-  miss_ids.reserve(miss_count);
-  for (const auto & local : local_buffers) {
-    miss_ids.insert(miss_ids.end(), local.miss_ids.begin(), local.miss_ids.end());
-  }
-
-  uniqueVec3i(hit_ids);
-  uniqueVec3i(miss_ids);
-
-  for (const auto & id_g : hit_ids) {
-    insertUpdateCandidate(id_g, true);
-  }
-  for (const auto & id_g : miss_ids) {
-    if (!std::binary_search(hit_ids.begin(), hit_ids.end(), id_g, vec3iLess)) {
-      insertUpdateCandidate(id_g, false);
+  // Preserve every miss, including slots with hits. Probability commit keeps
+  // its existing hit-wins rule; operation counts still describe the real rays.
+  for (auto & local : local_buffers) {
+    for (const int slot : local.touched_slots) {
+      const auto count = local.miss_counts[slot];
+      // Match serial insertion even at the legacy uint16 counter wrap: a
+      // candidate is appended on each transition to 1, not just from zero.
+      const uint64_t first_insert = raycast_data_.operation_cnt[slot] == 0 ?
+        1U : 65537U - raycast_data_.operation_cnt[slot];
+      for (uint64_t next_insert = first_insert; next_insert <= count; next_insert += 65536U) {
+        Vec3i id_g;
+        hashIdToGlobalIndex(slot, id_g);
+        raycast_data_.update_cache_id_g.push_back({id_g, slot});
+      }
+      raycast_data_.operation_cnt[slot] += count;
+      runtime_stats_.miss_count += count;
+      local.miss_counts[slot] = 0U;
     }
   }
   runtime_stats_.raycast_merge_time = elapsedMs(merge_start);
@@ -1169,7 +1186,7 @@ void ProbMap::insertUpdateCandidate(const Vec3i & id_g, bool is_hit)
   const auto & hash_id = getHashIndexFromGlobalIndex(id_g);
   raycast_data_.operation_cnt[hash_id]++;
   if (raycast_data_.operation_cnt[hash_id] == 1) {
-    raycast_data_.update_cache_id_g.push(id_g);
+    raycast_data_.update_cache_id_g.push_back({id_g, hash_id});
   }
   if (is_hit) {
     raycast_data_.hit_cnt[hash_id]++;
@@ -1257,6 +1274,7 @@ void ProbMap::updateLocalBox(const Vec3f & cur_odom)
 
 void ProbMap::resetLocalMap()
 {
+  if (dynamic_evidence_) { dynamic_evidence_->reset(); dynamic_frame_ = DynamicEvidence::Frame{}; }
   std::cout << YELLOW << " -- [Prob-Map] Clear all local map." << RESET << std::endl;
   double unk_value = (cfg_.l_free + cfg_.l_occ) / 2.0;
   // Clear local map
@@ -1266,10 +1284,50 @@ void ProbMap::resetLocalMap()
   std::fill(active_flags_.begin(), active_flags_.end(), 0U);
   active_ids_.clear();
   markAllDirtyColumns();
-  while (!raycast_data_.update_cache_id_g.empty()) {
-    raycast_data_.update_cache_id_g.pop();
-  }
+  raycast_data_.update_cache_id_g.clear();
+  dynamic_observations_.clear();
   raycast_data_.batch_update_counter = 0;
   std::fill(raycast_data_.operation_cnt.begin(), raycast_data_.operation_cnt.end(), 0);
   std::fill(raycast_data_.hit_cnt.begin(), raycast_data_.hit_cnt.end(), 0);
+}
+
+void ProbMap::collectDynamicEvidence()
+{
+  const auto start = std::chrono::steady_clock::now();
+  // Global-coordinate keys prevent circular-buffer slot inheritance. Pruning
+  // is bounded by the current local window; no historical whole-world growth.
+  const auto lower = localMapMinIndex(), upper = localMapMaxIndex();
+  dynamic_evidence_->retainWindow({{lower.x(), lower.y(), lower.z()}},
+    {{upper.x(), upper.y(), upper.z()}});
+  auto & observations = dynamic_observations_;
+  observations.clear();
+  observations.reserve(raycast_data_.update_cache_id_g.size());
+  for (const auto & candidate : raycast_data_.update_cache_id_g) {
+    const Vec3i & id = candidate.id_g;
+    Vec3f position;
+    globalIndexToPos(id, position);
+    if (position.z() < cfg_.dynamic_flat_ground_z + cfg_.dynamic_ground_margin ||
+        position.z() > cfg_.dynamic_flat_ground_z + cfg_.dynamic_max_height ||
+        (position - dynamic_sensor_position_).head<2>().norm() > cfg_.dynamic_max_detection_range) {
+      continue;
+    }
+    const int hash = candidate.slot;
+    const bool hit = raycast_data_.hit_cnt[hash] > 0;
+    const float after_miss = occupancy_buffer_[hash] +
+      cfg_.l_miss * raycast_data_.operation_cnt[hash];
+    const auto evidence = hit ? DynamicEvidence::Evidence::Hit :
+      (isKnownFree(after_miss) ? DynamicEvidence::Evidence::KnownFree : DynamicEvidence::Evidence::Unknown);
+    observations.push_back({{{id.x(), id.y(), id.z()}}, evidence});
+  }
+  dynamic_frame_ = dynamic_evidence_->observe(observation_stamp_ns_, observations, true);
+  // At promotion, transfer occupancy without a one-frame collision gap.
+  for (const auto & key : dynamic_frame_.promoted) {
+    const Vec3i id(key[0], key[1], key[2]);
+    const int hash = getHashIndexFromGlobalIndex(id);
+    const auto previous = classifyProb(occupancy_buffer_[hash]);
+    occupancy_buffer_[hash] = std::max(occupancy_buffer_[hash], static_cast<float>(cfg_.l_occ));
+    updateCellState(id, previous, GridType::OCCUPIED);
+  }
+  runtime_stats_.dynamic_extract_time_ms = elapsedMs(start);
+  runtime_stats_.dynamic_candidate_count = dynamic_frame_.candidates.size();
 }

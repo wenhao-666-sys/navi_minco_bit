@@ -42,10 +42,19 @@ def _launch_setup(context, package_share):
     world_config = worlds[world_name]
     spawn = world_config["spawn"]
     world_path = os.path.join(package_share, world_config["world"])
+    world_override = LaunchConfiguration("world_file", default="").perform(context)
+    if world_override:
+        world_path = world_override
     map_path = os.path.join(package_share, world_config["map"])
+    map_override = LaunchConfiguration("map_file", default="").perform(context)
+    if map_override:
+        map_path = map_override
     model_path = os.path.join(
         package_share, "resource", "models", f"sentry_{chassis_type}", "model.sdf"
     )
+    model_override = LaunchConfiguration("model_file", default="").perform(context)
+    if model_override:
+        model_path = model_override
     bridge_path = os.path.join(package_share, "config", "ros_gz_bridge.yaml")
     point_lio_path = os.path.join(package_share, "config", "point_lio_sim.yaml")
     gicp_path = os.path.join(package_share, "config", "gicp_sim.yaml")
@@ -57,7 +66,8 @@ def _launch_setup(context, package_share):
         "scan_mode",
         "mid360-real-centr.csv",
     )
-    nav2_params_path = os.path.join(package_share, "config", "nav2_sim.yaml")
+    nav2_params_path = LaunchConfiguration("nav2_params", default=os.path.join(
+        package_share, "config", "nav2_sim.yaml")).perform(context)
     configured_nav2_params = ReplaceString(
         source_file=nav2_params_path,
         replacements={"<simulation_share>": package_share},
@@ -111,15 +121,19 @@ def _launch_setup(context, package_share):
             "acceleration_limit": 29.43,
             "angular_velocity_limit": 35.0,
             "dynamic_acceleration_limit": 4.0,
-            "vertical_dynamic_acceleration_limit": 1000.0,
+            "vertical_dynamic_acceleration_limit": 0.0,
         }],
     )
 
+    container_threads = int(LaunchConfiguration("container_threads", default="0").perform(context))
+    if container_threads < 0:
+        raise ValueError("container_threads must be zero (existing default) or positive")
     point_lio_container = ComposableNodeContainer(
         name="livox_pointlio_container",
         namespace="",
         package="rclcpp_components",
         executable="component_container_mt",
+        parameters=[{"thread_num": container_threads}] if container_threads else [],
         output="screen",
         composable_node_descriptions=[
             ComposableNode(
@@ -211,6 +225,7 @@ def _launch_setup(context, package_share):
                 executable="gicp_node",
                 name="gicp_relocalization_node",
                 output="screen",
+                additional_env={"OMP_WAIT_POLICY": "PASSIVE"},
                 parameters=[
                     gicp_path,
                     {
@@ -251,11 +266,17 @@ def _launch_setup(context, package_share):
             executable="pointcloud_self_filter",
             name="pointcloud_self_filter",
             output="screen",
+            # A cloud transform is N x 3; a large BLAS thread pool adds latency
+            # and competes with TF reception on this small matrix operation.
+            additional_env={"OPENBLAS_NUM_THREADS": "1"},
             parameters=[{
                 "use_sim_time": True,
                 "input_topic": "/cloud_registered_full",
                 "output_topic": "/cloud_registered_filtered",
                 "body_frame": "body",
+                "transform_timeout": float(LaunchConfiguration("self_filter_tf_timeout", default="0.05").perform(context)),
+                "performance_csv": LaunchConfiguration("self_filter_performance_csv", default="").perform(context),
+                "output_reliable": _as_bool(LaunchConfiguration("self_filter_reliable", default="false").perform(context)),
                 "min_x": -0.45, "max_x": 0.45,
                 "min_y": -0.45, "max_y": 0.45,
                 "min_z": -0.30, "max_z": 1.20,
@@ -295,7 +316,8 @@ def _launch_setup(context, package_share):
             name="rviz2",
             output="screen",
             arguments=[
-                "-d", os.path.join(get_package_share_directory("navi2"), "config", "our.rviz")
+                "-d", LaunchConfiguration("rviz_config", default=os.path.join(
+                    get_package_share_directory("navi2"), "config", "our.rviz")).perform(context)
             ],
             parameters=[{"use_sim_time": True}],
         ),
@@ -332,8 +354,16 @@ def generate_launch_description():
             "chassis_type", default_value="omni", description="omni or diff"
         ),
         DeclareLaunchArgument("headless", default_value="false"),
+        DeclareLaunchArgument("self_filter_tf_timeout", default_value="0.05"),
+        DeclareLaunchArgument("self_filter_performance_csv", default_value=""),
+        DeclareLaunchArgument("self_filter_reliable", default_value="false"),
+        DeclareLaunchArgument("container_threads", default_value="0"),
         DeclareLaunchArgument("rviz", default_value="true"),
         DeclareLaunchArgument("use_icp", default_value="true"),
+        DeclareLaunchArgument("world_file", default_value=""),
+        DeclareLaunchArgument("map_file", default_value=""),
+        DeclareLaunchArgument("nav2_params", default_value=os.path.join(package_share, "config", "nav2_sim.yaml")),
+        DeclareLaunchArgument("rviz_config", default_value=os.path.join(get_package_share_directory("navi2"), "config", "our.rviz")),
         DeclareLaunchArgument("log_level", default_value="info"),
         OpaqueFunction(function=_launch_setup, args=[package_share]),
     ])

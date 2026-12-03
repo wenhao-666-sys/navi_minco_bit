@@ -54,6 +54,61 @@ def read_pgm(path):
 
 
 class SimulationContractTest(unittest.TestCase):
+    def test_responsive_profile_only_generates_flat_simulation_model(self):
+        spec = importlib.util.spec_from_file_location("dynamic_drive_launch",
+            PACKAGE_ROOT / "launch/dynamic_obstacles.launch.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with TemporaryDirectory() as directory:
+            context = LaunchContext()
+            for action in module.generate_launch_description().entities:
+                if hasattr(action, 'default_value'):
+                    context.launch_configurations[action.name] = ''.join(
+                        value.perform(context) for value in action.default_value)
+            context.launch_configurations.update(environment="flat_arena", scenario="static",
+                drive_profile="responsive", output_dir=directory, headless="true", rviz="false")
+            module.setup(context)
+            root = ET.parse(Path(directory) / 'robot.sdf')
+            original = ET.parse(PACKAGE_ROOT / 'resource/models/sentry_omni/model.sdf')
+            self.assertEqual(root.findtext('model/link/inertial/mass'),
+                             original.findtext('model/link/inertial/mass'))
+            self.assertEqual(len(root.findall('.//sensor')), len(original.findall('.//sensor')))
+            self.assertEqual(root.findtext('model/plugin/linear_x_gain'), '1000.0')
+            self.assertIsNone(original.find('model/plugin/linear_x_gain'))
+            context.launch_configurations['environment'] = 'rmuc_2025'
+            with self.assertRaisesRegex(ValueError, 'flat_arena profile only'):
+                module.setup(context)
+
+    def test_random_targets_keep_scan_visible_collision_and_independent_seed(self):
+        spec = importlib.util.spec_from_file_location("dynamic_random_launch",
+            PACKAGE_ROOT / "launch/dynamic_obstacles.launch.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        root = ET.fromstring(module.target_sdf("target1", 8.5, 10., 1., 0., 1.2,
+                                              random_walk=True, seed=42))
+        self.assertEqual(root.findtext("model/plugin/random_walk"), "true")
+        self.assertEqual(root.findtext("model/plugin/seed"), "42")
+        self.assertEqual(root.findtext("model/link/collision/geometry/box/size"), "0.6 0.6 0.8")
+        self.assertEqual(root.findtext("model/plugin/truth_topic"), "/sim/dynamic_truth/target1")
+        regular = ET.fromstring(module.target_sdf("target0", 6., 5.3, 0., 1., 1.2))
+        self.assertEqual(regular.findtext("model/plugin/random_walk"), "false")
+
+    def test_random_scene_rejects_mesh_arena_and_out_of_bounds_before_launch(self):
+        spec = importlib.util.spec_from_file_location("dynamic_random_launch",
+            PACKAGE_ROOT / "launch/dynamic_obstacles.launch.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for overrides, message in [({"environment": "rmuc_2025"}, "only in flat_arena"),
+                                   ({"target_x": "1"}, "random target start"),
+                                   ({"seed": "-1"}, "unsigned 32-bit")]:
+            context = LaunchContext()
+            context.launch_configurations.update(dict(scenario="random", environment="flat_arena",
+                variant="prediction", target_speed="1.2", prediction_horizon=".5",
+                target_distance="4", target_x="6", target_y="5.3", seed="0"))
+            context.launch_configurations.update(overrides)
+            with self.assertRaisesRegex(ValueError, message):
+                module.setup(context)
+
     def test_command_adapter_exits_cleanly_on_sigint(self):
         environment = os.environ.copy()
         environment["PYTHONPATH"] = os.pathsep.join(

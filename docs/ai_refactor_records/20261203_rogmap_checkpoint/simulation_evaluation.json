@@ -1,0 +1,200 @@
+{
+  "counts": {
+    "robot": 3755,
+    "/cloud_registered_full": 247,
+    "/perception/dynamic_points": 215,
+    "/perception/dynamic_current_mask": 256,
+    "/perception/dynamic_prediction_mask": 255,
+    "/cloud_registered_filtered": 114,
+    "opt_path": 499,
+    "frozen_reference": 1,
+    "truth": 491,
+    "controller_prediction": 748,
+    "cmd_vel_mpc": 2215,
+    "track": 81,
+    "field_samples": 189
+  },
+  "first_event_times": {
+    "replan": 10.092,
+    "candidate": 10.199815001,
+    "current_mask": 10.384,
+    "curve": 10.692,
+    "motion": 11.39,
+    "prediction_mask": 12.393,
+    "prediction_field": 12.382,
+    "reference_conflict": 11.442
+  },
+  "confirmation_delay": {
+    "0": 2.245984997999999
+  },
+  "id_switches": {
+    "0": 17
+  },
+  "matched_speed_samples": 67,
+  "speed_mae": 0.3616242950630435,
+  "speed_abs_error_p95": 1.1999999984468352,
+  "vx_mae": 0.4324348331154357,
+  "vy_mae": 0.11350515211690555,
+  "robot_path_length_m": 6.182869247349061,
+  "min_clearance_lower_bound_m": -0.38712698372208093,
+  "min_planar_shape_clearance_m": -0.36994619341781265,
+  "geometric_contact_episodes": 4,
+  "constant_speed_samples": 28,
+  "constant_speed_mae": 0.2668764118292058,
+  "constant_speed_abs_error_p95": 1.1999999984558591,
+  "constant_speed_windows": [
+    {
+      "target": 0,
+      "segment": 10.105,
+      "start": 12.299984998,
+      "end": 12.299984998,
+      "duration_sec": 0.0,
+      "samples": 1,
+      "qualified": false,
+      "speed_mae": 0.5212852645589584,
+      "vx_mae": 0.5793882323384213,
+      "vy_mae": 0.27476258080453364
+    },
+    {
+      "target": 0,
+      "segment": 13.441,
+      "start": 15.498974999,
+      "end": 15.599984999,
+      "duration_sec": 0.10101000000000049,
+      "samples": 2,
+      "qualified": false,
+      "speed_mae": 0.03920463673036234,
+      "vx_mae": 0.041039414725213885,
+      "vy_mae": 0.1846007996004544
+    },
+    {
+      "target": 0,
+      "segment": 16.772999999,
+      "start": 18.799985002,
+      "end": 18.799985002,
+      "duration_sec": 0.0,
+      "samples": 1,
+      "qualified": false,
+      "speed_mae": 0.23763418734998365,
+      "vx_mae": 0.22621355692871425,
+      "vy_mae": 0.18084088179024602
+    },
+    {
+      "target": 0,
+      "segment": 16.772999999,
+      "start": 19.299080001,
+      "end": 19.899154996,
+      "duration_sec": 0.6000749949999999,
+      "samples": 5,
+      "qualified": false,
+      "speed_mae": 0.60245448047416,
+      "vx_mae": 0.6443403506195958,
+      "vy_mae": 0.27687252082175917
+    },
+    {
+      "target": 0,
+      "segment": 20.143,
+      "start": 22.298395,
+      "end": 22.298395,
+      "duration_sec": 0.0,
+      "samples": 1,
+      "qualified": false,
+      "speed_mae": 1.1999999984558591,
+      "vx_mae": 1.1999999984558591,
+      "vy_mae": 1.7228352078290965e-09
+    },
+    {
+      "target": 0,
+      "segment": 20.143,
+      "start": 23.098775002,
+      "end": 23.199984996,
+      "duration_sec": 0.1012099940000013,
+      "samples": 2,
+      "qualified": false,
+      "speed_mae": 0.7142123013087691,
+      "vx_mae": 0.7263879668583657,
+      "vy_mae": 0.08993648714334726
+    },
+    {
+      "target": 0,
+      "segment": 23.463,
+      "start": 25.498014997,
+      "end": 26.298314996,
+      "duration_sec": 0.8002999989999999,
+      "samples": 6,
+      "qualified": false,
+      "speed_mae": 0.06528749744312567,
+      "vx_mae": 0.07880005645900223,
+      "vy_mae": 0.13261924276466816
+    },
+    {
+      "target": 0,
+      "segment": 23.463,
+      "start": 26.698494999,
+      "end": 26.698494999,
+      "duration_sec": 0.0,
+      "samples": 1,
+      "qualified": false,
+      "speed_mae": 0.027358982234649387,
+      "vx_mae": 0.027308915039778503,
+      "vy_mae": 0.011085953912498205
+    },
+    {
+      "target": 0,
+      "segment": 26.783,
+      "start": 28.999114997,
+      "end": 29.097814997,
+      "duration_sec": 0.0987000000000009,
+      "samples": 2,
+      "qualified": false,
+      "speed_mae": 0.023171527819303206,
+      "vx_mae": 0.022046565827512077,
+      "vy_mae": 0.0524427171651472
+    },
+    {
+      "target": 0,
+      "segment": 26.783,
+      "start": 29.399315002,
+      "end": 29.699995001,
+      "duration_sec": 0.30067999899999975,
+      "samples": 3,
+      "qualified": false,
+      "speed_mae": 0.06126888315169321,
+      "vx_mae": 0.06434865859181767,
+      "vy_mae": 0.06820180869573887
+    },
+    {
+      "target": 0,
+      "segment": 30.103,
+      "start": 32.199555,
+      "end": 32.499995,
+      "duration_sec": 0.3004400000000018,
+      "samples": 3,
+      "qualified": false,
+      "speed_mae": 0.1049540759163446,
+      "vx_mae": 0.1128843599459403,
+      "vy_mae": 0.08682480762859975
+    },
+    {
+      "target": 0,
+      "segment": 30.103,
+      "start": 32.897880002,
+      "end": 32.897880002,
+      "duration_sec": 0.0,
+      "samples": 1,
+      "qualified": false,
+      "speed_mae": 0.030417902667775998,
+      "vx_mae": 0.029374853954544866,
+      "vy_mae": 0.05065257644086591
+    }
+  ],
+  "qualified_constant_speed_mae": null,
+  "reference_frozen": true,
+  "caveats": [
+    "ID and speed use offline one-to-one truth association per sensor stamp; event rows contain tentative nearest matches.",
+    "Speed statistics include all matched segments after 2s; filter bounce/occlusion before constant-speed acceptance.",
+    "Enclosing-circle clearance is a conservative lower bound; negative does not prove collision.",
+    "Arrival/action result is recorded separately in driver.json.",
+    "Reference conflict uses frozen 50ms MINCO samples and measured target truth; null means no sampled conflict."
+  ]
+}

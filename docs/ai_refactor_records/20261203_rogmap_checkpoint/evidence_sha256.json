@@ -1,0 +1,12 @@
+{
+  "build.log": "906649d2a8e88371cf12c17352ee316e5e8f6f53d798c41a2096a12ff2b7cfaa",
+  "equivalence.log": "d7f4b323f252489af0dbd644b6ff531d9aad73fa9acf624c96543f0d1abf3304",
+  "ctest_rog_map.log": "c7cb3d42e8daa351cc912a364fcc7425c8d773118d005cd74466d4287e6345b2",
+  "ctest_core.log": "c817add78bccf445d4f373567513ad88dd2e1337d11959abe082f8f492dad8e4",
+  "pytest.log": "6176cacf0737a065f368a8dfbcc674b901a5fca59b771cdf91751e64d8298a3b",
+  "small_parity.log": "1ea85f59675bed69c984b076b4299eb6eea10c45c978aff4039d0de3f70bc9a5",
+  "benchmark_summary.json": "ab328ac4a541ec56a184ad167fcba99936198198666e97612f507715f39324af",
+  "source_changes.diff": "821cfe48ae4a88c1c41c015d06b76b02420c3bf697561e14038394a20f7b7152",
+  "rogmap_dense_optimization_simulation_summary.json": "d68a297329180f11382430d75a37323617fff7ee298e44970db60949cc6fc580",
+  "cleanup.json": "c3467b855941b02315e5123c57b9195354c50e981f4ad63a5cad94887601dada"
+}

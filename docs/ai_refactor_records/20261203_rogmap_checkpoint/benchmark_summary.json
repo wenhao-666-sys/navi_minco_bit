@@ -1,0 +1,238 @@
+{
+  "before_serial_a": {
+    "raycast": {
+      "mean_ms": 12.916327125,
+      "p95_ms": 14.696875149999999,
+      "max_ms": 24.410675
+    },
+    "probability_including_dynamic": {
+      "mean_ms": 55.693285374999995,
+      "p95_ms": 145.21212069999996,
+      "max_ms": 181.16055
+    },
+    "dynamic_evidence": {
+      "mean_ms": 38.013680416666666,
+      "p95_ms": 126.48448859999998,
+      "max_ms": 161.276145
+    },
+    "projection": {
+      "mean_ms": 9.964165770833333,
+      "p95_ms": 11.5223043,
+      "max_ms": 11.644846
+    },
+    "total": {
+      "mean_ms": 128.185452625,
+      "p95_ms": 216.9368431,
+      "max_ms": 681.993347
+    },
+    "max_rss_kib": 385292,
+    "frames": 48,
+    "log_sha256": "4493a5e06b75e15b2d800d2cb4df912db0b2a19e03d136fecee2248c0a9513b0"
+  },
+  "after_serial_a": {
+    "raycast": {
+      "mean_ms": 11.972728541666667,
+      "p95_ms": 13.50519975,
+      "max_ms": 17.574594
+    },
+    "probability_including_dynamic": {
+      "mean_ms": 29.937375250000002,
+      "p95_ms": 35.588183799999996,
+      "max_ms": 56.398511
+    },
+    "dynamic_evidence": {
+      "mean_ms": 13.3590481875,
+      "p95_ms": 16.4475734,
+      "max_ms": 37.768028
+    },
+    "projection": {
+      "mean_ms": 9.678098520833332,
+      "p95_ms": 11.372563900000001,
+      "max_ms": 11.482569
+    },
+    "total": {
+      "mean_ms": 93.48467362500001,
+      "p95_ms": 134.2676877,
+      "max_ms": 194.893796
+    },
+    "max_rss_kib": 377808,
+    "frames": 48,
+    "log_sha256": "87daebc72db3b323c0a2b8ffe28e02473606ffac0e0cc5f80baba9661918ab4d"
+  },
+  "after_threads2": {
+    "raycast": {
+      "mean_ms": 19.468324541666668,
+      "p95_ms": 26.196555649999997,
+      "max_ms": 32.075302
+    },
+    "probability_including_dynamic": {
+      "mean_ms": 30.032596854166666,
+      "p95_ms": 35.5095453,
+      "max_ms": 60.88578
+    },
+    "dynamic_evidence": {
+      "mean_ms": 13.566772270833333,
+      "p95_ms": 15.34237105,
+      "max_ms": 42.021507
+    },
+    "projection": {
+      "mean_ms": 9.634689229166666,
+      "p95_ms": 11.089342949999999,
+      "max_ms": 11.128415
+    },
+    "total": {
+      "mean_ms": 85.2532231875,
+      "p95_ms": 135.86953244999998,
+      "max_ms": 252.318576
+    },
+    "max_rss_kib": 394060,
+    "frames": 48,
+    "log_sha256": "5347300164ebd07d08d11434936af969f790684caa2609cb627dcc699bb0b322"
+  },
+  "after_threads4": {
+    "raycast": {
+      "mean_ms": 18.805751895833335,
+      "p95_ms": 25.682715149999996,
+      "max_ms": 37.190036
+    },
+    "probability_including_dynamic": {
+      "mean_ms": 29.809576916666668,
+      "p95_ms": 33.928429,
+      "max_ms": 56.654707
+    },
+    "dynamic_evidence": {
+      "mean_ms": 13.462987437499999,
+      "p95_ms": 16.03135265,
+      "max_ms": 38.04995
+    },
+    "projection": {
+      "mean_ms": 9.886031625,
+      "p95_ms": 11.5161266,
+      "max_ms": 13.022364
+    },
+    "total": {
+      "mean_ms": 102.68010079166667,
+      "p95_ms": 147.60709525,
+      "max_ms": 237.213356
+    },
+    "max_rss_kib": 413716,
+    "frames": 48,
+    "log_sha256": "a836e23dc6c02a559d3a1c3484a6445b85e920bff030ba7ee2764604fdd8a822"
+  },
+  "after_serial_b": {
+    "raycast": {
+      "mean_ms": 12.164562645833334,
+      "p95_ms": 14.70754835,
+      "max_ms": 15.707077
+    },
+    "probability_including_dynamic": {
+      "mean_ms": 30.66203947916667,
+      "p95_ms": 39.50041209999999,
+      "max_ms": 57.414963
+    },
+    "dynamic_evidence": {
+      "mean_ms": 13.988904499999999,
+      "p95_ms": 19.871085149999992,
+      "max_ms": 39.044352
+    },
+    "projection": {
+      "mean_ms": 9.768814708333332,
+      "p95_ms": 11.18352975,
+      "max_ms": 14.643838
+    },
+    "total": {
+      "mean_ms": 90.93347939583333,
+      "p95_ms": 138.31184245,
+      "max_ms": 223.841517
+    },
+    "max_rss_kib": 377684,
+    "frames": 48,
+    "log_sha256": "895203433e73d0c284f718acf1b0f4d7f7d7f028182df435d5df5fd05f37b8e1"
+  },
+  "before_serial_b": {
+    "raycast": {
+      "mean_ms": 12.428475041666667,
+      "p95_ms": 14.05416815,
+      "max_ms": 17.256929
+    },
+    "probability_including_dynamic": {
+      "mean_ms": 55.53135110416667,
+      "p95_ms": 140.87366404999997,
+      "max_ms": 182.628406
+    },
+    "dynamic_evidence": {
+      "mean_ms": 37.7852939375,
+      "p95_ms": 122.41108314999998,
+      "max_ms": 162.453588
+    },
+    "projection": {
+      "mean_ms": 10.014452458333333,
+      "p95_ms": 11.676778,
+      "max_ms": 15.8114
+    },
+    "total": {
+      "mean_ms": 125.98847535416667,
+      "p95_ms": 197.89555719999998,
+      "max_ms": 618.23353
+    },
+    "max_rss_kib": 385344,
+    "frames": 48,
+    "log_sha256": "a9bbc68969f3c3f6c63bda73b09530b57d71ecbd952af71aad4438ce9c21ceda"
+  },
+  "before_serial_combined": {
+    "raycast": {
+      "mean_ms": 12.672401083333332,
+      "p95_ms": 14.51949775,
+      "max_ms": 24.410675
+    },
+    "probability_including_dynamic": {
+      "mean_ms": 55.612318239583324,
+      "p95_ms": 147.48544925,
+      "max_ms": 182.628406
+    },
+    "dynamic_evidence": {
+      "mean_ms": 37.89948717708332,
+      "p95_ms": 128.725216,
+      "max_ms": 162.453588
+    },
+    "projection": {
+      "mean_ms": 9.989309114583333,
+      "p95_ms": 11.54800325,
+      "max_ms": 15.8114
+    },
+    "total": {
+      "mean_ms": 127.08696398958334,
+      "p95_ms": 216.9216455,
+      "max_ms": 681.993347
+    },
+    "frames": 96
+  },
+  "after_serial_combined": {
+    "raycast": {
+      "mean_ms": 12.06864559375,
+      "p95_ms": 14.64062875,
+      "max_ms": 17.574594
+    },
+    "probability_including_dynamic": {
+      "mean_ms": 30.299707364583337,
+      "p95_ms": 37.87421625,
+      "max_ms": 57.414963
+    },
+    "dynamic_evidence": {
+      "mean_ms": 13.67397634375,
+      "p95_ms": 17.904438000000003,
+      "max_ms": 39.044352
+    },
+    "projection": {
+      "mean_ms": 9.723456614583334,
+      "p95_ms": 11.314606750000001,
+      "max_ms": 14.643838
+    },
+    "total": {
+      "mean_ms": 92.20907651041666,
+      "p95_ms": 137.65975575,
+      "max_ms": 223.841517
+    },
+    "frames": 96
+  }
+}

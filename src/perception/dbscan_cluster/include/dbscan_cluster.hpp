@@ -30,11 +30,13 @@ public:
 
   void configure(const ClusterConfig & config);
   void processCloud(
-    const pcl::PointCloud<pcl::PointXYZ>::Ptr & in_cloud, std::vector<Detected_Obj> & obj_list) const;
+    const pcl::PointCloud<pcl::PointXYZ>::Ptr & in_cloud, std::vector<Detected_Obj> & obj_list,
+    const Eigen::Vector3f & robot_center = Eigen::Vector3f::Zero()) const;
 
 private:
   void clusterByDistance(
-    const pcl::PointCloud<pcl::PointXYZ>::Ptr & in_cloud, std::vector<Detected_Obj> & obj_list) const;
+    const pcl::PointCloud<pcl::PointXYZ>::Ptr & in_cloud, std::vector<Detected_Obj> & obj_list,
+    const Eigen::Vector3f & robot_center) const;
 
   void clusterSegment(const pcl::PointCloud<pcl::PointXYZ>::Ptr & in_cloud,
     float max_cluster_distance,

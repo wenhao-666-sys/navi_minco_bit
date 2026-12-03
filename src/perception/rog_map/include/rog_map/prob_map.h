@@ -24,7 +24,6 @@
 
 #pragma once
 
-#include <queue>
 #include <rog_map/inf_map.h>
 #include <rog_map/free_cnt_map.h>
 #include <rog_map/esdf_map.h>
@@ -131,11 +130,23 @@ namespace rog_map {
         std::vector<uint8_t> dirty_column_flags_;
         bool full_layer_refresh_required_{true};
         double current_update_time_{0.0};
+        std::unique_ptr<DynamicEvidence> dynamic_evidence_;
+        DynamicEvidence::Frame dynamic_frame_;
+        std::vector<DynamicEvidence::Observation> dynamic_observations_;
+        std::int64_t observation_stamp_ns_{0};
+        Vec3f dynamic_sensor_position_{Vec3f::Zero()};
+        void collectDynamicEvidence();
 
         bool map_empty_{true};
+        struct UpdateCandidate {
+            Vec3i id_g;
+            int slot;
+        };
         struct RaycastData {
             raycaster::RayCaster raycaster;
-            std::queue<Vec3i> update_cache_id_g;
+            // One entry per touched slot; reused by evidence and probability commit.
+            vec_E<UpdateCandidate> update_cache_id_g;
+            vec_E<Vec3f> raycasting_cloud;
             std::vector<uint16_t> operation_cnt;
             std::vector<uint16_t> hit_cnt;
             Vec3f cache_box_max, cache_box_min, local_update_box_max, local_update_box_min;
@@ -143,11 +154,13 @@ namespace rog_map {
             std::mutex raycast_range_mtx;
         } raycast_data_;
 
-        struct RaycastLocalBuffer {
-            EIGEN_MAKE_ALIGNED_OPERATOR_NEW
-            vec_E<Vec3i> hit_ids;
-            vec_E<Vec3i> miss_ids;
+        struct alignas(64) RaycastLocalBuffer {
+            // Retained thread-private counters avoid shared atomics, raw-ray
+            // concatenation/sorting, and false sharing of vector metadata.
+            std::vector<uint32_t> miss_counts;
+            std::vector<int> touched_slots;
         };
+        std::vector<RaycastLocalBuffer> raycast_local_buffers_;
 
         RuntimeStats runtime_stats_;
 
@@ -182,11 +195,11 @@ namespace rog_map {
 
         GridType classifyProb(const float &prob) const;
 
-        void updateCellState(const Vec3f &pos, const GridType &from_type, const GridType &to_type);
+        void updateCellState(const Vec3i &id_g, const GridType &from_type, const GridType &to_type);
 
-        void hitPointUpdate(const Vec3f &pos, const int &hash_id, const int &hit_num);
+        void hitPointUpdate(const Vec3i &id_g, const int &hash_id, const int &hit_num);
 
-        void missPointUpdate(const Vec3f &pos, const int &hash_id, const int &hit_num);
+        void missPointUpdate(const Vec3i &id_g, const int &hash_id, const int &hit_num);
 
         void raycastProcess(const PointCloud &input_cloud, const Vec3f &cur_odom);
         void raycastProcessSerial(const PointCloud &input_cloud, const Vec3f &cur_odom);

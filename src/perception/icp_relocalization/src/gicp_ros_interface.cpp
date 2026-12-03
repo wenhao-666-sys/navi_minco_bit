@@ -31,6 +31,8 @@ GicpRosInterface::GicpRosInterface(const rclcpp::NodeOptions & options)
 
   map_frame_ = this->declare_parameter<std::string>("map_frame", "map");
   wait_for_initial_pose_ = this->declare_parameter<bool>("wait_for_initial_pose", false);
+  accept_initial_pose_ =
+    this->declare_parameter<bool>("accept_initial_pose", wait_for_initial_pose_);
   robot_base_frame_ = this->declare_parameter<std::string>("robot_base_frame", "mapping_ground");
   visualization_en_ = this->declare_parameter<bool>("visualization_en", true);
   source_cloud_topic_ = this->declare_parameter<std::string>("source_cloud_topic", "/livox/stdpc");
@@ -253,20 +255,22 @@ GicpRosInterface::GicpRosInterface(const rclcpp::NodeOptions & options)
 
   initializeDebugPublishers();
 
-  setupGicp(target_pcd_file);
-
   tf_broadcaster_ = std::make_shared<tf2_ros::TransformBroadcaster>(this);
   tf_buffer_ = std::make_unique<tf2_ros::Buffer>(this->get_clock());
   tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
-  if (wait_for_initial_pose_) {
+  if (wait_for_initial_pose_ || accept_initial_pose_) {
     rclcpp::SubscriptionOptions pose_options;
     // Serialize pose resets and the FSM; never reset a running alignment.
     pose_options.callback_group = callback_group_compute_;
     initial_pose_sub_ = this->create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
       "/initialpose", 10,
       std::bind(&GicpRosInterface::initialPoseCallback, this, std::placeholders::_1), pose_options);
-    RCLCPP_INFO(get_logger(), "Waiting for RViz 2D Pose Estimate in %s", map_frame_.c_str());
+    RCLCPP_INFO(get_logger(), "RViz 2D Pose Estimate enabled; target frame: %s", map_frame_.c_str());
   }
+
+  // Create the initial-pose subscription before the expensive PCD preparation,
+  // so an RViz click during loading stays queued until the executor starts.
+  setupGicp(target_pcd_file);
 
   accumulated_cloud_ = std::make_shared<PointCloud>();
   current_source_cloud_ = std::make_shared<PointCloud>();
@@ -360,7 +364,7 @@ void GicpRosInterface::tfPublishTimerCallback()
   Eigen::Matrix4f pose_snapshot = Eigen::Matrix4f::Identity();
   {
     std::lock_guard<std::mutex> lock(pose_mtx_);
-    if (wait_for_initial_pose_ ? !tf_confirmed_ : !gicp_initialized_) {
+    if ((wait_for_initial_pose_ || accept_initial_pose_) ? !tf_confirmed_ : !gicp_initialized_) {
       return;
     }
     pose_snapshot = map_to_camera_init_;
@@ -380,6 +384,8 @@ void GicpRosInterface::relocalizeServiceCallback(
   mode_ = wait_for_initial_pose_ ? Mode::INITIAL_GUESS : Mode::MULTI_GUESS;
   if (wait_for_initial_pose_) {
     initial_pose_received_ = false;
+  }
+  {
     std::lock_guard<std::mutex> lock(pose_mtx_);
     tf_confirmed_ = false;
   }
@@ -419,23 +425,40 @@ void GicpRosInterface::relocalizeServiceCallback(
 void GicpRosInterface::initialPoseCallback(
   const geometry_msgs::msg::PoseWithCovarianceStamped::SharedPtr msg)
 {
-  const auto & pose = msg->pose.pose;
+  auto pose = msg->pose.pose;
   const Eigen::Quaterniond q(pose.orientation.w, pose.orientation.x,
     pose.orientation.y, pose.orientation.z);
-  if (msg->header.frame_id != map_frame_ || !std::isfinite(pose.position.x) ||
-      !std::isfinite(pose.position.y) || !q.coeffs().allFinite() || q.norm() < 1.0e-6) {
-    RCLCPP_WARN(get_logger(), "Reject initialpose: expected a finite pose in %s", map_frame_.c_str());
+  if (msg->header.frame_id.empty() || !std::isfinite(pose.position.x) ||
+      !std::isfinite(pose.position.y) || !std::isfinite(pose.position.z) ||
+      !q.coeffs().allFinite() || q.norm() < 1.0e-6) {
+    RCLCPP_WARN(get_logger(), "Reject initialpose: expected a finite pose with a valid frame");
     return;
   }
   geometry_msgs::msg::TransformStamped odom_to_base;
   try {
+    if (msg->header.frame_id != map_frame_) {
+      const auto map_to_input = tf_buffer_->lookupTransform(
+        map_frame_, msg->header.frame_id, tf2::TimePointZero);
+      const Eigen::Vector3d position = tf2::transformToEigen(map_to_input) *
+        Eigen::Vector3d(pose.position.x, pose.position.y, pose.position.z);
+      const Eigen::Quaterniond rotation =
+        Eigen::Quaterniond(tf2::transformToEigen(map_to_input).linear()) * q.normalized();
+      pose.position.x = position.x();
+      pose.position.y = position.y();
+      pose.position.z = position.z();
+      pose.orientation.x = rotation.x();
+      pose.orientation.y = rotation.y();
+      pose.orientation.z = rotation.z();
+      pose.orientation.w = rotation.w();
+    }
     odom_to_base = tf_buffer_->lookupTransform("camera_init", robot_base_frame_, tf2::TimePointZero);
   } catch (const tf2::TransformException & error) {
-    RCLCPP_WARN(get_logger(), "Initial pose needs live Point-LIO TF: %s", error.what());
+    RCLCPP_WARN(get_logger(), "Initial pose needs connected input and Point-LIO frames: %s", error.what());
     return;
   }
   const Eigen::Isometry3d odom_base = tf2::transformToEigen(odom_to_base);
-  const Eigen::Matrix3d rotation = q.normalized().toRotationMatrix();
+  const Eigen::Matrix3d rotation = Eigen::Quaterniond(pose.orientation.w, pose.orientation.x,
+    pose.orientation.y, pose.orientation.z).normalized().toRotationMatrix();
   const double desired_yaw = std::atan2(rotation(1, 0), rotation(0, 0));
   const double odom_yaw = std::atan2(odom_base.linear()(1, 0), odom_base.linear()(0, 0));
   const double yaw = wrappedYawDifference(desired_yaw, odom_yaw);
@@ -524,7 +547,7 @@ void GicpRosInterface::publishDefaultPose()
 
 void GicpRosInterface::lidarCallback(const sensor_msgs::msg::PointCloud2::SharedPtr msg)
 {
-  if (wait_for_initial_pose_ && msg->header.frame_id != "camera_init") {
+  if ((wait_for_initial_pose_ || accept_initial_pose_) && msg->header.frame_id != "camera_init") {
     RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
       "Navigation GICP requires world clouds in camera_init, got %s", msg->header.frame_id.c_str());
     return;
@@ -905,7 +928,7 @@ void GicpRosInterface::runFSM()
     // 如果超过设定的超时时间
     // <= 0 explicitly disables the legacy default-pose fallback.
     if (timeout_seconds_ > 0.0 && elapsed > timeout_seconds_) {
-      if (wait_for_initial_pose_) {
+      if (wait_for_initial_pose_ || accept_initial_pose_) {
         initial_pose_received_ = false;
         state_ = State::UNINITIALIZED;
         std::lock_guard<std::mutex> lock(pose_mtx_);

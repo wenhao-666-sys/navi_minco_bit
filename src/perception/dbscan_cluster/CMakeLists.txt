@@ -14,6 +14,7 @@ if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 
 find_package(ament_cmake REQUIRED)
+find_package(Eigen3 REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
@@ -36,6 +37,7 @@ add_executable(${PROJECT_NAME}_node
   src/ros_interface.cpp
   src/dbscan_cluster.cpp
   src/kalman_tracker.cpp
+  src/cv_ros_interface.cpp
 )
 
 ament_target_dependencies(${PROJECT_NAME}_node
@@ -64,5 +66,22 @@ install(DIRECTORY launch
 install(DIRECTORY config
   DESTINATION share/${PROJECT_NAME}
 )
+
+if(BUILD_TESTING)
+  enable_testing()
+  add_executable(test_dynamic_obstacle_core test/test_dynamic_obstacle_core.cpp)
+  target_sources(test_dynamic_obstacle_core PRIVATE
+    src/dbscan_cluster.cpp
+    ../rog_map/src/rog_map/field_layer.cpp
+    ../rog_map/src/rog_map/esdf_utils.cpp
+    ../rog_map/src/rog_map/query_adapter.cpp
+    ../rog_map/src/rog_map/map_query_interface.cpp)
+  target_compile_features(test_dynamic_obstacle_core PRIVATE cxx_std_17)
+  target_link_libraries(test_dynamic_obstacle_core Eigen3::Eigen ${PCL_LIBRARIES})
+  # Header-only evidence core: tests do not link ROGMap or require a ROS graph.
+  target_include_directories(test_dynamic_obstacle_core PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../rog_map/include)
+  add_test(NAME dynamic_obstacle_core COMMAND test_dynamic_obstacle_core)
+endif()
 
 ament_package()

@@ -30,6 +30,8 @@
 #include <rclcpp/rclcpp.hpp>
 
 #include <rog_map/rog_map_core/common_lib.hpp>
+#include <rog_map/dynamic_evidence.hpp>
+#include <rog_map/dynamic_overlay.hpp>
 
 #ifndef ORIGIN_AT_CORNER
 #ifndef ORIGIN_AT_CENTER
@@ -114,6 +116,38 @@ public:
       return values;
     };
 
+    load("dynamic.enable", dynamic_enable);
+    load("dynamic.ever_free_frames", dynamic_ever_free_frames);
+    load("dynamic.transient_ttl_sec", dynamic_transient_ttl);
+    load("dynamic.static_promote_sec", dynamic_static_promote);
+    load("dynamic.max_hit_gap_sec", dynamic_max_hit_gap);
+    load("dynamic.flat_ground_z", dynamic_flat_ground_z);
+    load("dynamic.ground_margin", dynamic_ground_margin);
+    load("dynamic.max_height", dynamic_max_height);
+    load("dynamic.max_detection_range", dynamic_max_detection_range);
+    load("dynamic.input_max_age_sec", dynamic_input_max_age);
+    load("dynamic.points_topic", dynamic_points_topic);
+    load("dynamic.obstacles_topic", dynamic_obstacles_topic);
+    load("dynamic.prediction.enable", dynamic_prediction.enable);
+    load("dynamic.prediction.horizon_sec", dynamic_prediction.horizon_sec);
+    load("dynamic.prediction.min_speed", dynamic_prediction.min_speed);
+    load("dynamic.prediction.max_speed", dynamic_prediction.max_speed);
+    load("dynamic.prediction.max_state_age_sec", dynamic_prediction.max_state_age_sec);
+    load("dynamic.prediction.geometry_margin", dynamic_prediction.geometry_margin);
+    load("dynamic.prediction.uncertainty_margin", dynamic_prediction.uncertainty_margin);
+    if (dynamic_enable &&
+        !(dynamic_ever_free_frames >= 1 && dynamic_ever_free_frames <= 127 &&
+          std::isfinite(dynamic_transient_ttl) && dynamic_transient_ttl > 0.0 && dynamic_transient_ttl <= 60.0 &&
+          std::isfinite(dynamic_static_promote) && dynamic_static_promote > 0.0 && dynamic_static_promote <= 3600.0 &&
+          std::isfinite(dynamic_max_hit_gap) && dynamic_max_hit_gap > 0.0 && dynamic_max_hit_gap <= dynamic_transient_ttl &&
+          std::isfinite(dynamic_flat_ground_z) && std::isfinite(dynamic_ground_margin) && dynamic_ground_margin >= 0.0 &&
+          std::isfinite(dynamic_max_height) && dynamic_max_height > dynamic_ground_margin &&
+          std::isfinite(dynamic_max_detection_range) && dynamic_max_detection_range > 0.0 &&
+          std::isfinite(dynamic_input_max_age) && dynamic_input_max_age > 0.0 &&
+          !dynamic_points_topic.empty() && !dynamic_obstacles_topic.empty())) {
+      throw std::invalid_argument("invalid dynamic evidence/flat-ground configuration");
+    }
+
     esdf_resolution = 0.2;
     esdf_en = false;
     load("esdf.resolution", esdf_resolution);
@@ -157,6 +191,7 @@ public:
     update_period_ms = 1;
     load("ros_callback.enable", ros_callback_en);
     load("ros_callback.cloud_topic", cloud_topic);
+    load("ros_callback.cloud_reliable", cloud_reliable);
     load("ros_callback.odom_topic", odom_topic);
     load("ros_callback.odom_timeout", odom_timeout);
     load("ros_callback.update_period_ms", update_period_ms);
@@ -286,6 +321,9 @@ public:
     load("performance.raycast_num_threads", raycast_num_threads);
     if (batch_update_size <= 0) {
       batch_update_size = 1;
+    }
+    if (dynamic_enable && batch_update_size != 1) {
+      throw std::invalid_argument("dynamic extraction requires raycasting.batch_update_size=1");
     }
     if (raycast_num_threads <= 0) {
       raycast_num_threads = 1;
@@ -615,6 +653,16 @@ public:
   vector<double> cloud_filter_sizes_z{};
 
   bool field_en{true};
+  bool dynamic_enable{false};
+  int dynamic_ever_free_frames{5};
+  double dynamic_transient_ttl{0.25}, dynamic_static_promote{2.5}, dynamic_max_hit_gap{0.2};
+  // Explicit known-flat-ground mode for dedicated simulation. Not a slope estimator.
+  double dynamic_flat_ground_z{-0.3}, dynamic_ground_margin{0.15}, dynamic_max_height{2.0};
+  double dynamic_max_detection_range{10.0};
+  double dynamic_input_max_age{0.4};
+  string dynamic_points_topic{"/perception/dynamic_points"};
+  string dynamic_obstacles_topic{"/perception/dynamic_obstacles"};
+  DynamicPredictionConfig dynamic_prediction;
   double field_inflation_radius{0.33};
   double field_max_distance{3.0};
   double field_min_distance{-1.0};
@@ -680,6 +728,7 @@ public:
   Vec3f map_center_offset{Vec3f::Zero()};
   Vec3f fix_map_origin{};
   string odom_topic{}, cloud_topic{};
+  bool cloud_reliable{false};  // Opt-in transport experiment; ordinary sensor QoS stays unchanged.
   int update_period_ms{1};
   /* probability update */
   double raycast_range_min{}, raycast_range_max{};

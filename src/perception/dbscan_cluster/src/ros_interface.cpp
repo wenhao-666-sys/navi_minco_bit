@@ -9,6 +9,11 @@ namespace DBSCANCluster {
 
 RosInterface::RosInterface() : Node("dbscan_cluster_node")
 {
+  const auto model = this->declare_parameter<std::string>("tracking.model", "legacy_ca");
+  if (model != "legacy_ca" && model != "constant_velocity") {
+    throw std::invalid_argument("tracking.model must be legacy_ca or constant_velocity");
+  }
+  cv_mode_ = model == "constant_velocity";
   const std::string input_topic =
     this->declare_parameter<std::string>("topics.input", "/filtered_points_no_ground");
   const std::string output_topic =
@@ -60,16 +65,20 @@ RosInterface::RosInterface() : Node("dbscan_cluster_node")
     std::bind(&RosInterface::pointCloudCallback, this, std::placeholders::_1));
 
   pub_markers_ = this->create_publisher<visualization_msgs::msg::MarkerArray>(
-    "/clustered_obstacles_vis", rclcpp::QoS(rclcpp::KeepLast(5)));
+    this->declare_parameter<std::string>("topics.markers", "/clustered_obstacles_vis"),
+    rclcpp::QoS(rclcpp::KeepLast(5)));
   pub_obstacles_ = this->create_publisher<ros_interfaces::msg::DynamicObstacleArray>(
     output_topic, rclcpp::QoS(rclcpp::KeepLast(10)));
 
-  sub_vision_ = this->create_subscription<geometry_msgs::msg::PoseArray>("/vision/targets_array",
-    rclcpp::SensorDataQoS(),
-    std::bind(&RosInterface::visionCallback, this, std::placeholders::_1));
+  if (!cv_mode_) {
+    sub_vision_ = this->create_subscription<geometry_msgs::msg::PoseArray>("/vision/targets_array",
+      rclcpp::SensorDataQoS(),
+      std::bind(&RosInterface::visionCallback, this, std::placeholders::_1));
+  }
 
   tf_buffer_ = std::make_shared<tf2_ros::Buffer>(this->get_clock());
   tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
+  if (cv_mode_) { initializeCv(); }
 };
 
 void RosInterface::visionCallback(const geometry_msgs::msg::PoseArray::ConstSharedPtr msg)
@@ -88,6 +97,7 @@ void RosInterface::visionCallback(const geometry_msgs::msg::PoseArray::ConstShar
 
 void RosInterface::pointCloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg)
 {
+  if (cv_mode_) { cvCloudCallback(msg); return; }
   pcl::PointCloud<pcl::PointXYZ>::Ptr cloud(new pcl::PointCloud<pcl::PointXYZ>);
   pcl::fromROSMsg(*msg, *cloud);
 
