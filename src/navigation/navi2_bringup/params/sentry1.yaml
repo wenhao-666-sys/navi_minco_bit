@@ -445,7 +445,9 @@ planner_server:
           # [absolute Z coordinate, m]
           # ROGMap frame 中参与单柱扫描的绝对 Z 下界。
           # 这是坐标值，不是地面相对高度，也不是高度差。
-          scan_z_min_abs: -0.20
+          # Flat-field low-obstacle trial: nominal ground z is about -0.377 m.
+          # Align with the existing 0.10 m scan obstacle band; 0.05 m voxel quantization applies.
+          scan_z_min_abs: -0.28
 
           # [absolute Z coordinate, m]
           # ROGMap frame 中参与单柱扫描的绝对 Z 上界。

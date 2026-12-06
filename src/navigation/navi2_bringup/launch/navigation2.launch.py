@@ -312,9 +312,10 @@ def generate_launch_description():
                 'input_topic': '/cloud_registered_full',
                 'output_topic': '/cloud_registered_filtered',
                 'body_frame': 'body',
-                'min_x': -0.45, 'max_x': 0.45,
-                'min_y': -0.45, 'max_y': 0.45,
-                'min_z': -0.30, 'max_z': 1.20,
+                # Temporary body-cloud margin: 5 cm beyond the previous box.
+                'min_x': -0.50, 'max_x': 0.50,
+                'min_y': -0.50, 'max_y': 0.50,
+                'min_z': -0.35, 'max_z': 1.20,
             }]),
 
         launch.actions.GroupAction([

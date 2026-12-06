@@ -1,0 +1,18 @@
+{
+  "label": "稳定运行版本（to do）",
+  "preferred_for": "实车导航",
+  "workspace": "/home/robomaster/2027-sentry-navi_baseline_2314d3e",
+  "base_commit": "2314d3ef68595b8d1df89a081957fd352f4f564c",
+  "launch_entry": "/home/robomaster/2027-sentry-navi/启动稳定导航.bash",
+  "checkpoint_directory": "/home/robomaster/navi_rollbacks/stable_20261206",
+  "requested_commit_message": "稳定运行版本（to do）：1小障碍物避障      2脱困逻辑       3（扫描模式导航运行",
+  "todo": [
+    "小障碍物避障",
+    "脱困逻辑",
+    "扫描模式导航运行"
+  ],
+  "git_commit_created": true,
+  "validation_scope": "已构建启动与既有静止/软件检查；三项TODO未验收完成",
+  "git_branch": "stable_real_20261206",
+  "git_authorization": "用户后续明确允许直接Git提交，并再次要求执行Git提交；仅本地保存，不推送"
+}

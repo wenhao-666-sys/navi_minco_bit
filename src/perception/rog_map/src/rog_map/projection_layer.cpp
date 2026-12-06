@@ -51,8 +51,10 @@ CellType classifyCell(
   if (height_delta <= config.surface_height_delta_max) {
     cell.vertical_occupancy_ratio = 1.0F;
     cell.raw_reason = ProjectionClassReason::THIN_SURFACE;
-    cell.traversable = 1U;
-    return CellType::PASSABLE;
+    // Temporary flat-field mode (2026-12-06): observed thin surfaces are obstacles.
+    // Original traversable behavior: cell.traversable = 1U; return CellType::PASSABLE;
+    cell.traversable = 0U;
+    return CellType::OCCUPIED;
   }
 
   const double vertical_occupancy_ratio =
