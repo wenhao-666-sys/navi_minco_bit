@@ -63,6 +63,9 @@ private:
   bool stop_published_{false};
   bool goal_stop_published_{false};
   double emer_stop_start_time_{0.0};
+  double last_global_search_fail_time_{-1.0};
+  double last_goal_msg_time_{-1.0};
+  double last_follow_replan_time_{-1.0};
   Eigen::Vector2d current_escape_vel_{0.0, 0.0};
 };
 

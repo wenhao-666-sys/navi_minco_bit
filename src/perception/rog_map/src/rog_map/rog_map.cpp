@@ -384,6 +384,7 @@ void ROGMap::refreshLayers()
   ProjectionLayerConfig layer_cfg;
   layer_cfg.unknown_as_occupied = cfg_.unknown_as_occupied;
   layer_cfg.min_observed_voxels = cfg_.min_observed_voxels;
+  layer_cfg.scan_z_min_abs = cfg_.scan_z_min_abs;
   layer_cfg.surface_height_delta_max = cfg_.surface_height_delta_max;
   layer_cfg.wall_height_delta_min = cfg_.wall_height_delta_min;
   layer_cfg.wall_occupancy_ratio_min = cfg_.wall_occupancy_ratio_min;
@@ -581,11 +582,26 @@ void ROGMap::refreshLayers()
 
   const bool prior_enabled = cfg_.prior_map_enable && prior_map_.loaded;
   bool transform_initialized = false;
-  if (prior_enabled && !prior_map_.transform_ready) {
+  if (prior_enabled) {
     PriorMapTransform2D prior_transform;
     if (getPriorMapTransform(prior_transform)) {
-      transform_initialized =
-        initializePriorMapTransformOnce(prior_map_, prior_transform);
+      if (!prior_map_.transform_ready) {
+        transform_initialized =
+          initializePriorMapTransformOnce(prior_map_, prior_transform);
+      } else {
+        // 重定位或重新下发 2D Pose Estimate 导致 map -> camera_init 变化时，刷新先验投影缓存避免幽灵墙残留。
+        const double d_xy = std::hypot(prior_transform.tx - prior_map_.fixed_transform.tx,
+          prior_transform.ty - prior_map_.fixed_transform.ty);
+        const double d_yaw = std::abs(std::atan2(
+          std::sin(prior_transform.yaw - prior_map_.fixed_transform.yaw),
+          std::cos(prior_transform.yaw - prior_map_.fixed_transform.yaw)));
+        if (d_xy > 0.02 || d_yaw > 0.01) {
+          prior_map_.transform_ready = false;
+          prior_map_.projection_cache_ready = false;
+          transform_initialized =
+            initializePriorMapTransformOnce(prior_map_, prior_transform);
+        }
+      }
     }
   }
 

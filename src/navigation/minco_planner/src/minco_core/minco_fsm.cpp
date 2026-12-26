@@ -21,6 +21,9 @@ MincoFsm::MincoFsm(const PlannerPtr & planner, const RecoveryPtr & recovery_serv
 void MincoFsm::cancelGoal()
 {
   has_goal_ = false;
+  last_global_search_fail_time_ = -1.0;
+  last_goal_msg_time_ = -1.0;
+  last_follow_replan_time_ = -1.0;
   if (recovery_server_) {
     recovery_server_->clearMissionGoal();
   }
@@ -39,17 +42,55 @@ void MincoFsm::callMainFsmOnce()
     return;
   }
 
+  constexpr double kSameGoalDistTol = 0.05;
+  constexpr double kGoalResumeGapSec = 0.5;
+  constexpr double kGoalHeartbeatTimeoutSec = 1.0;
+  constexpr double kFollowReplanPeriodSec = 0.20;
+  const double now_s = planner_->nowSeconds();
+  const double safe_dist = std::max(0.25, planner_->getSafeDist());
+  const double escape_enter_dist = safe_dist;
+  const double escape_exit_dist = safe_dist + 0.05;
+
   // Consume latest goal (createPlan only sets this flag).
-  // Disabled to prevent zero-velocity deadlock
-  // if (state_ != State::EMER_STOP && state_ != State::RECOVERING) {
-  if (state_ != State::RECOVERING) {
-    geometry_msgs::msg::PoseStamped new_goal;
-    if (planner_->consumePendingGoal(new_goal)) {
+  // Deduplicate Nav2 BT 10Hz keep-alive calls for the same goal so FOLLOW_TRAJ
+  // stays active and RecoverServer failure counts are not wiped every 100 ms.
+  geometry_msgs::msg::PoseStamped new_goal;
+  if (planner_->consumePendingGoal(new_goal)) {
+    const bool same_coords = has_goal_ &&
+      std::hypot(new_goal.pose.position.x - goal_.pose.position.x,
+                 new_goal.pose.position.y - goal_.pose.position.y) <= kSameGoalDistTol;
+    const bool continuous_stream = (last_goal_msg_time_ >= 0.0) &&
+      (now_s - last_goal_msg_time_) <= kGoalResumeGapSec;
+    last_goal_msg_time_ = now_s;
+
+    if (state_ != State::RECOVERING) {
+      const bool is_duplicate_active_goal =
+        same_coords && continuous_stream &&
+        (state_ == State::GENERATE_TRAJ || state_ == State::FOLLOW_TRAJ);
+      if (!is_duplicate_active_goal) {
+        goal_ = new_goal;
+        has_goal_ = true;
+        last_global_search_fail_time_ = -1.0;
+        last_follow_replan_time_ = -1.0;
+        recovery_server_->setMissionGoal(new_goal);
+        changeState("NewGoal", State::GENERATE_TRAJ);
+      }
+    } else if (!same_coords) {
       goal_ = new_goal;
       has_goal_ = true;
-      recovery_server_->setMissionGoal(new_goal);
-      changeState("NewGoal", State::GENERATE_TRAJ);
     }
+  } else if (has_goal_ && last_goal_msg_time_ >= 0.0 &&
+             (now_s - last_goal_msg_time_) > kGoalHeartbeatTimeoutSec) {
+    // Nav2 BT stopped calling createPlan (goal reached/cancelled externally).
+    has_goal_ = false;
+    last_goal_msg_time_ = -1.0;
+    last_global_search_fail_time_ = -1.0;
+    last_follow_replan_time_ = -1.0;
+    if (state_ == State::RECOVERING) {
+      recovery_server_->finishRecovery(false, now_s);
+    }
+    recovery_server_->clearMissionGoal();
+    changeState("GOAL_HEARTBEAT_TIMEOUT", State::WAIT_GOAL);
   }
 
   // Get current robot pose.
@@ -125,22 +166,32 @@ void MincoFsm::callMainFsmOnce()
       // }
     };
 
-    if (!planner_->PlanGlobalPath(current_pose, goal_)) {
-      handle_generate_replan_failure(
-        "GLOBAL_SEARCH_FAIL_TRIGGER_RECOVERING", "GLOBAL_SEARCH_FAIL_RECOVERY_FAIL");
-      return;
-    }
-    if (!planner_->ReplanLocal(current_pose)) {
-      Eigen::Vector3d cur_p(current_pose.pose.position.x, current_pose.pose.position.y, 0.0);
-      // double dist = planner_->getEsdfDistance(cur_p);
-      // if (dist < 0.25) {
-      handle_generate_replan_failure("GEN_STUCK_TRIGGER_RECOVERING", "GENERATE_RECOVERY_FAIL");
-      // return;
-      // }
-      // recovery_server_->onReplanSuccess();
+    if (last_global_search_fail_time_ >= 0.0 && (now_s - last_global_search_fail_time_) < 0.25) {
       return;
     }
 
+    if (!planner_->PlanGlobalPath(current_pose, goal_)) {
+      last_global_search_fail_time_ = now_s;
+      Eigen::Vector3d cur_p(current_pose.pose.position.x, current_pose.pose.position.y, 0.0);
+      const double cur_esdf = planner_->getEsdfDistance(cur_p);
+      if (std::isfinite(cur_esdf) && cur_esdf < escape_enter_dist) {
+        handle_generate_replan_failure(
+          "GLOBAL_SEARCH_FAIL_TRIGGER_RECOVERING", "GLOBAL_SEARCH_FAIL_RECOVERY_FAIL");
+      }
+      return;
+    }
+    last_global_search_fail_time_ = -1.0;
+    if (!planner_->ReplanLocal(current_pose)) {
+      Eigen::Vector3d cur_p(current_pose.pose.position.x, current_pose.pose.position.y, 0.0);
+      const double cur_esdf = planner_->getEsdfDistance(cur_p);
+      if (std::isfinite(cur_esdf) && cur_esdf < escape_enter_dist) {
+        handle_generate_replan_failure("GEN_STUCK_TRIGGER_RECOVERING", "GENERATE_RECOVERY_FAIL");
+      }
+      return;
+    }
+
+    recovery_server_->onReplanSuccess();
+    last_follow_replan_time_ = now_s;
     traveled_dist_ = 0.0;
     changeState("GENERATE_TRAJ", State::FOLLOW_TRAJ);
     break;
@@ -165,6 +216,8 @@ void MincoFsm::callMainFsmOnce()
 
       if (planner_->getCurrentSpeed().head<2>().norm() < 0.3) {
         has_goal_ = false;
+        last_goal_msg_time_ = -1.0;
+        last_follow_replan_time_ = -1.0;
         changeState("GOAL_REACHED", State::WAIT_GOAL);
       }
 
@@ -174,45 +227,35 @@ void MincoFsm::callMainFsmOnce()
     // Disabled to prevent zero-velocity deadlock
     // goal_stop_published_ = false;
 
-    const double now_s = planner_->nowSeconds();
+    const bool traj_expired = planner_->isTrajectoryTimeExpired(now_s);
+    const bool traj_safe = planner_->isTrajSafe();
+    const bool periodic_due =
+      (last_follow_replan_time_ < 0.0) || ((now_s - last_follow_replan_time_) >= kFollowReplanPeriodSec);
 
-    bool need_replan = planner_->isTrajectoryTimeExpired(now_s) || !planner_->isTrajSafe();
-
-    // 强制高频重规划：1Hz刷新轨迹，避免轨迹“卡死”不更新。
-    if (has_odom) {
-      static double last_replan_time = 0.0;
-      const double current_time = planner_->nowSeconds();
-      if (current_time - last_replan_time > 1.0) {
-        need_replan = true;
-        last_replan_time = current_time;
-      }
-    }
-
-    if (!need_replan) {
+    if (!traj_expired && traj_safe && !periodic_due) {
       return;
     }
 
     if (!planner_->ReplanLocal(current_pose)) {
-      // P0: If the old trajectory still has remaining time, keep following it.
-      if (!planner_->isTrajectoryTimeExpired(now_s)) {
+      // 仅在旧轨迹仍安全且未过期时继续沿用；一旦不安全或过期，立即绕路或脱困。
+      if (traj_safe && !traj_expired) {
         return;
       }
 
-      // 1. 失败诊断：区分是”前方路被挡”还是”自身被卡死”
+      // 1. 失败诊断：区分是”前方路被挡”还是”自身贴近/陷入障碍”
       Eigen::Vector3d cur_p(current_pose.pose.position.x, current_pose.pose.position.y, 0.0);
       double dist = planner_->getEsdfDistance(cur_p);
 
-      // 2. 诊断为安全 (ESDF >= 0.25m)：纯粹前方路障，立即绕路
-      if (dist >= 0.25) {
-        // recovery_server_->onReplanSuccess();  // 清空失败计数
+      // 2. 自身安全 (ESDF >= safe_dist)：纯粹前方路障，立即切全局绕路
+      if (!std::isfinite(dist) || dist >= escape_enter_dist) {
         changeState("PATH_BLOCKED_DETOUR", State::GENERATE_TRAJ);
         return;
       }
 
-      // 3. 诊断为危险 (ESDF < 0.25m)：陷入死角，请求推离自救
+      // 3. 自身处于危险区 (ESDF < safe_dist)：陷入障碍边/死角，请求推离自救
       Eigen::Vector2d escape_vel;
       const auto decision = recovery_server_->handleReplanFailure(
-        planner_->nowSeconds(),
+        now_s,
         current_pose,
         [this](const Eigen::Vector3d & p) {
           return planner_->getEsdfDistance(p);
@@ -242,7 +285,7 @@ void MincoFsm::callMainFsmOnce()
     }
 
     recovery_server_->onReplanSuccess();
-
+    last_follow_replan_time_ = now_s;
     traveled_dist_ = 0.0;
     return;
   }
@@ -252,12 +295,11 @@ void MincoFsm::callMainFsmOnce()
       return;
     }
 
-    const double now_s = planner_->nowSeconds();
     Eigen::Vector3d cur_p(current_pose.pose.position.x, current_pose.pose.position.y, 0.0);
     double dist = planner_->getEsdfDistance(cur_p);
 
-    // 条件1: 成功挤出泥坑 (ESDF 距离恢复安全)
-    if (dist > 0.40) {
+    // 条件1: 成功挤出危险区 (ESDF > safe_dist + 0.05 m)
+    if (std::isfinite(dist) && dist > escape_exit_dist) {
       recovery_server_->finishRecovery(true, now_s);
       changeState("ESCAPE_SUCCESS", State::GENERATE_TRAJ);
       return;
@@ -272,7 +314,22 @@ void MincoFsm::callMainFsmOnce()
       return;
     }
 
-    // 条件3: 持续高频下发伪指令覆盖 MPC
+    // 条件3: 实时刷新逃逸方向（平滑防抖）并高频下发伪指令覆盖 MPC
+    Eigen::Vector2d fresh_escape_vel;
+    if (recovery_server_->calculateEscapeVelocity(
+          current_pose,
+          [this](const Eigen::Vector3d & p) {
+            return planner_->getEsdfDistance(p);
+          },
+          fresh_escape_vel)) {
+      const double target_speed = fresh_escape_vel.norm();
+      if (target_speed > 1e-6) {
+        Eigen::Vector2d blended = 0.7 * current_escape_vel_ + 0.3 * fresh_escape_vel;
+        const double blended_norm = blended.norm();
+        current_escape_vel_ =
+          (blended_norm > 1e-3) ? (blended / blended_norm) * target_speed : fresh_escape_vel;
+      }
+    }
     planner_->publishEscapeCommand(current_pose, current_escape_vel_);
     return;
   }
@@ -373,7 +430,9 @@ void MincoFsm::changeState(const char * caller, State new_state)
   //     new_state != State::EMER_STOP) {
   if (state_ == State::RECOVERING && new_state != State::RECOVERING) {
     planner_->clearRecoveryDebugVisualization();
-    recovery_server_->reset();
+    // 保留 finishRecovery 记录的 last_recovery_end_time_，使 cooldown_sec 真正生效。
+    last_global_search_fail_time_ = -1.0;
+    last_follow_replan_time_ = -1.0;
   }
 
   (void)caller;

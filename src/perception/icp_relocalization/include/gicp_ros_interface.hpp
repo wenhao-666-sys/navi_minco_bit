@@ -144,6 +144,8 @@ private:
   bool enable_continuous_relocalization_;  // 低频重定位功能开关
   int tracking_lost_count_ = 0;            // 连续追踪丢失计数
   int max_tracking_lost_count_;            // 最大允许跟丢次数
+  bool manual_initial_pose_pending_ = false;  // 已确认定位后手动 2D Pose 重收敛中
+  int converging_reject_count_ = 0;           // 手动初值重收敛连续拒收计数
   double max_translation_jump_ = 1.0;      // 连续更新允许的最大平移跳变(m)
   double max_yaw_jump_ = 0.35;             // 连续更新允许的最大航向跳变(rad)
   bool has_last_successful_pose_ = false;  // 是否已有成功发布并确认的位姿
@@ -155,8 +157,9 @@ private:
   Eigen::Matrix4f latest_odom_pose_ = Eigen::Matrix4f::Identity();
   std::mutex odom_mtx_;
 
-  // 变换与位姿
+  // 变换与位姿：map_to_camera_init_ 为配准工作候选，published_map_to_camera_init_ 为已确认对外广播的稳定 TF。
   Eigen::Matrix4f map_to_camera_init_ = Eigen::Matrix4f::Identity();
+  Eigen::Matrix4f published_map_to_camera_init_ = Eigen::Matrix4f::Identity();
   std::mutex pose_mtx_;
 
   // 默认参数

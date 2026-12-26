@@ -64,11 +64,10 @@ void uniqueVec3i(vec_E<Vec3i> & ids)
 
 void ProbMap::initProbMap()
 {
-  static bool init_once{false};
-  if (init_once) {
+  if (prob_map_initialized_) {
     throw std::runtime_error(" -- [ROGMap] ProbMap can only init once.");
   }
-  init_once = true;
+  prob_map_initialized_ = true;
   initSlidingMap(cfg_.half_map_size_i,
     cfg_.resolution,
     cfg_.map_sliding_en,

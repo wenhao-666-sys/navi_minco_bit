@@ -68,7 +68,8 @@ bool TrajectorySafetyChecker::checkPoint(const Eigen::Vector3d & pos) const
   return std::isfinite(esdf_dist) && esdf_dist > safe_dist_;
 }
 
-bool TrajectorySafetyChecker::checkTrajectory(const traj_opt::Trajectory & traj) const
+bool TrajectorySafetyChecker::checkTrajectory(
+  const traj_opt::Trajectory & traj, double start_time) const
 {
   if (!ensureQueryAvailable()) {
     return false;
@@ -80,6 +81,13 @@ bool TrajectorySafetyChecker::checkTrajectory(const traj_opt::Trajectory & traj)
   const double dur = traj.getTotalDuration();
   if (!std::isfinite(dur) || dur <= 1e-9) {
     return false;
+  }
+
+  const double clamped_start =
+    (std::isfinite(start_time) && start_time > 0.0) ? std::min(start_time, dur) : 0.0;
+  const double remaining_dur = dur - clamped_start;
+  if (remaining_dur <= 1e-9) {
+    return checkPoint(traj.getPos(dur));
   }
 
   const double resolution = dynamic_query_->resolution();
@@ -95,14 +103,15 @@ bool TrajectorySafetyChecker::checkTrajectory(const traj_opt::Trajectory & traj)
     return false;
   }
 
-  const double required_intervals = std::ceil(dur / effective_dt);
+  const double required_intervals = std::ceil(remaining_dur / effective_dt);
   if (!std::isfinite(required_intervals) ||
       required_intervals > static_cast<double>(std::numeric_limits<int>::max())) {
     return false;
   }
   const int interval_count = std::max(1, static_cast<int>(required_intervals));
   for (int i = 0; i <= interval_count; ++i) {
-    const double t = dur * static_cast<double>(i) / static_cast<double>(interval_count);
+    const double t =
+      clamped_start + remaining_dur * static_cast<double>(i) / static_cast<double>(interval_count);
     if (!checkPoint(traj.getPos(t))) {
       return false;
     }

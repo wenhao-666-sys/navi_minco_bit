@@ -66,14 +66,14 @@ public:
   bool shouldTryRecovery(double now_s) const;
   bool inRecovery(double now_s) const;
   int32_t consecutiveFailures() const;
+  bool calculateEscapeVelocity(const geometry_msgs::msg::PoseStamped & current_pose,
+    const EsdfQueryFunc & esdf_func,
+    Eigen::Vector2d & escape_vel_out) const;
 
 private:
   // === Utility & Helper Functions ===
   // --- Internal Validation and Computation ---
   bool isTimeValid(double now_s) const;
-  bool calculateEscapeVelocity(const geometry_msgs::msg::PoseStamped & current_pose,
-    const EsdfQueryFunc & esdf_func,
-    Eigen::Vector2d & escape_vel_out) const;
 
   // === Configurations & Parameters ===
   Config config_{};

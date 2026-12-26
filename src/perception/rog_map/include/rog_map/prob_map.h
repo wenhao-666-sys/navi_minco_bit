@@ -131,6 +131,7 @@ namespace rog_map {
         std::vector<uint8_t> dirty_column_flags_;
         bool full_layer_refresh_required_{true};
         double current_update_time_{0.0};
+        bool prob_map_initialized_{false};
 
         bool map_empty_{true};
         struct RaycastData {

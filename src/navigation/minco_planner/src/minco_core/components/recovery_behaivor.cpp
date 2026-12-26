@@ -104,12 +104,10 @@ void RecoverServer::finishRecovery(bool success, double now_s)
   }
 
   recovery_active_ = false;
+  recovery_goal_active_ = false;
   last_recovery_end_time_ = now_s;
-
-  if (success) {
-    consecutive_failures_ = 0;
-    last_failure_time_ = -1.0;
-  }
+  consecutive_failures_ = 0;
+  last_failure_time_ = -1.0;
 }
 
 bool RecoverServer::shouldTryRecovery(double now_s) const

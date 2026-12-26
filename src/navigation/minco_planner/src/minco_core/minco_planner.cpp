@@ -6,6 +6,8 @@
 #include "rog_map/map_registry.hpp"
 #include "rog_map_ros/rog_map_ros2.hpp"
 
+#include <Eigen/Geometry>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -575,17 +577,24 @@ void MincoPlanner::configure(const nav2_util::LifecycleNode::WeakPtr & parent,
   planner_handle_ = MincoPlanner::Ptr(this, [](MincoPlanner *) {
   });
 
-  // High-level FSM @ 20Hz.
+  // High-level FSM @ 20Hz (isolated MutuallyExclusive group so heavy SMAC/MINCO work cannot starve planner_server bond heartbeat).
+  fsm_cb_group_ = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  safety_cb_group_ = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
   fsm_ = std::make_unique<MincoFsm>(planner_handle_, recovery_server_);
-  fsm_timer_ = node->create_wall_timer(std::chrono::duration<double>(1.0 / 20.0), [this]() {
-    if (active_.load() && fsm_) {
-      fsm_->callMainFsmOnce();
-    }
-  });
+  fsm_timer_ = node->create_wall_timer(
+    std::chrono::duration<double>(1.0 / 20.0),
+    [this]() {
+      if (active_.load() && fsm_) {
+        fsm_->callMainFsmOnce();
+      }
+    },
+    fsm_cb_group_);
 
   // Asynchronous safety monitor @ 20Hz.
   safety_timer_ = node->create_wall_timer(
-    std::chrono::duration<double>(1.0 / 20.0), std::bind(&MincoPlanner::safetyTimerCallback, this));
+    std::chrono::duration<double>(1.0 / 20.0),
+    std::bind(&MincoPlanner::safetyTimerCallback, this),
+    safety_cb_group_);
   fsm_timer_->cancel();
   safety_timer_->cancel();
 
@@ -636,6 +645,8 @@ void MincoPlanner::cleanup()
 
   fsm_timer_.reset();
   safety_timer_.reset();
+  fsm_cb_group_.reset();
+  safety_cb_group_.reset();
 
   fsm_.reset();
   recovery_server_.reset();
@@ -1676,7 +1687,11 @@ bool MincoPlanner::checkCollision()
     return true;
   }
 
-  return safety_checker_->checkTrajectory(traj_snapshot);
+  double start_time = 0.0;
+  if (std::isfinite(traj_snapshot.start_WT)) {
+    start_time = std::clamp(nowSeconds() - traj_snapshot.start_WT, 0.0, dur);
+  }
+  return safety_checker_->checkTrajectory(traj_snapshot, start_time);
 }
 
 bool MincoPlanner::checkCollision(const traj_opt::Trajectory & traj)
@@ -1876,6 +1891,8 @@ bool MincoPlanner::getRobotPose(geometry_msgs::msg::PoseStamped & pose) const
   }
 
   try {
+    // 使用最新可用 TF，避免 odom 与 GICP TF 存在几十毫秒时钟差时误报未来外推异常。
+    odom_pose.header.stamp = rclcpp::Time(0, 0, clock_->get_clock_type());
     pose = tf_->transform(odom_pose, planning_frame_);
     pose.header.frame_id = planning_frame_;
     return true;
@@ -1902,32 +1919,75 @@ bool MincoPlanner::checkGoalReached(const geometry_msgs::msg::PoseStamped & curr
 
 Eigen::Vector3d MincoPlanner::getCurrentSpeed() const
 {
-  std::lock_guard<std::mutex> lk(odom_mutex_);
-  if (has_latest_odom_) {
-    const auto & twist = latest_odom_.twist.twist;
-    const double yaw = utils::quaternionToYaw(latest_odom_.pose.pose.orientation);
-
-    double vx_global = 0.0;
-    double vy_global = 0.0;
-    double omega_global = 0.0;
-    utils::compensateLeverArm(
-      twist.linear.x,
-      twist.linear.y,
-      twist.angular.z,
-      yaw,
-      lidar_offset_x_,
-      lidar_offset_y_,
-      vx_global,
-      vy_global,
-      omega_global);
-
-    // std::cout << "[MincoPlanner] Lever-arm compensation: raw_v=(" << twist.linear.x << ", "
-    //           << twist.linear.y << ") wz=" << twist.angular.z << " yaw=" << yaw << " -> v=("
-    //           << vx_global << ", " << vy_global << ")" << std::endl;
-
-    return Eigen::Vector3d(vx_global, vy_global, twist.linear.z);
+  nav_msgs::msg::Odometry odom;
+  {
+    std::lock_guard<std::mutex> lk(odom_mutex_);
+    if (!has_latest_odom_) {
+      return Eigen::Vector3d::Zero();
+    }
+    odom = latest_odom_;
   }
-  return Eigen::Vector3d::Zero();
+
+  const auto & twist = odom.twist.twist;
+  const double yaw = utils::quaternionToYaw(odom.pose.pose.orientation);
+
+  // 倾斜雷达（-45° roll）下使用 3D 四元数将体轴线速度与角速度旋回世界系，再做水平杆臂补偿。
+  Eigen::Quaterniond q(odom.pose.pose.orientation.w,
+    odom.pose.pose.orientation.x,
+    odom.pose.pose.orientation.y,
+    odom.pose.pose.orientation.z);
+  if (q.squaredNorm() > 1e-12) {
+    q.normalize();
+  } else {
+    q = Eigen::Quaterniond::Identity();
+  }
+  const Eigen::Vector3d v_imu_global =
+    q * Eigen::Vector3d(twist.linear.x, twist.linear.y, twist.linear.z);
+  const double omega_global =
+    (q * Eigen::Vector3d(twist.angular.x, twist.angular.y, twist.angular.z)).z();
+  const double offset_global_x = std::cos(yaw) * lidar_offset_x_ - std::sin(yaw) * lidar_offset_y_;
+  const double offset_global_y = std::sin(yaw) * lidar_offset_x_ + std::cos(yaw) * lidar_offset_y_;
+  double vx_global = v_imu_global.x() + omega_global * offset_global_y;
+  double vy_global = v_imu_global.y() - omega_global * offset_global_x;
+
+  // 旧 2D 杆臂补偿保留备查：
+  // double vx_global = 0.0;
+  // double vy_global = 0.0;
+  // double omega_global = 0.0;
+  // utils::compensateLeverArm(
+  //   twist.linear.x,
+  //   twist.linear.y,
+  //   twist.angular.z,
+  //   yaw,
+  //   lidar_offset_x_,
+  //   lidar_offset_y_,
+  //   vx_global,
+  //   vy_global,
+  //   omega_global);
+
+  // 在 PRIORMAP 模式下，将 odom 系速度（如 camera_init）按 TF 旋到 planning_frame_（如 map）。
+  std::string source_frame = odom.header.frame_id;
+  if (source_frame.empty()) {
+    source_frame = rog_frame_;
+  }
+  const bool direct_odom_pose = mode_context_ && mode_context_->directOdomPose();
+  if (!direct_odom_pose && !planning_frame_.empty() && !source_frame.empty() &&
+      source_frame != planning_frame_ && tf_) {
+    try {
+      const auto tf_plan_from_odom =
+        tf_->lookupTransform(planning_frame_, source_frame, tf2::TimePointZero);
+      const double tf_yaw = utils::quaternionToYaw(tf_plan_from_odom.transform.rotation);
+      const double c = std::cos(tf_yaw);
+      const double s = std::sin(tf_yaw);
+      const double vx_plan = c * vx_global - s * vy_global;
+      const double vy_plan = s * vx_global + c * vy_global;
+      vx_global = vx_plan;
+      vy_global = vy_plan;
+    } catch (const tf2::TransformException &) {
+    }
+  }
+
+  return Eigen::Vector3d(vx_global, vy_global, v_imu_global.z());
 }
 
 double MincoPlanner::getCurrentYawFromOdom() const

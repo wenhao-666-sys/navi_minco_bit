@@ -12,15 +12,15 @@ gicp_relocalization_node:
     tf_publish_frequency: 20.0
     accumulate_frames: 3
     enable_continuous_relocalization: true
-    max_tracking_lost_count: 10
+    max_tracking_lost_count: 5
     # Never claim successful localization from a hard-coded timeout pose.
     timeout_seconds: 0.0
     initial_pose: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     gicp:
       score_threshold: -1.0
       normalized_score_threshold: 0.2
-      min_inlier_ratio: 0.5
-      min_overlap_ratio: 0.5
+      min_inlier_ratio: 0.72
+      min_overlap_ratio: 0.82
       target_voxel_leaf_size: 0.10
       source_voxel_leaf_size: 0.10
       local_map_radius: 25.0
@@ -39,8 +39,8 @@ gicp_relocalization_node:
       max_translation_correction: 1.5
       max_yaw_correction: 0.7
     continuous_relocalization:
-      max_translation_jump: 0.2
-      max_yaw_jump: 0.15
+      max_translation_jump: 0.6
+      max_yaw_jump: 0.35
     # World-frame coordinates move away from the power-on origin; never crop
     # these clouds to a fixed +/-8 m cube. Target ROI follows live odometry.
     source_crop:

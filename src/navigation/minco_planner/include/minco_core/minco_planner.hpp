@@ -77,6 +77,7 @@ public:
     const geometry_msgs::msg::PoseStamped & current_pose, const Eigen::Vector2d & escape_vel);
 
   void clearRecoveryDebugVisualization();
+  double getSafeDist() const { return minco_config.safe_dist; }
 
   void publishEmergencyStop(const geometry_msgs::msg::PoseStamped & current_pose);
 
@@ -144,6 +145,8 @@ private:
   rclcpp::Publisher<ros_interfaces::msg::MpcPositionCommand>::SharedPtr opt_path_pub_;
   rclcpp::Publisher<ros_interfaces::msg::MpcPositionCommand>::SharedPtr backup_path_pub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
+  rclcpp::CallbackGroup::SharedPtr fsm_cb_group_;
+  rclcpp::CallbackGroup::SharedPtr safety_cb_group_;
   rclcpp::TimerBase::SharedPtr fsm_timer_;
   rclcpp::TimerBase::SharedPtr safety_timer_;
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr on_set_parameters_callback_handle_;

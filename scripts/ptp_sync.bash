@@ -4,7 +4,30 @@
 # PTP 同步脚本
 # ==========================================
 
-INTERFACE="enp86s0"
+# 优先使用命令行指定网卡，否则自动识别 192.168.1.50 所在网卡或已插线带 PTP 的以太网口，最后回退 enp3s0
+INTERFACE="${1:-}"
+if [ -z "$INTERFACE" ]; then
+  INTERFACE=$(ip -o -4 addr show 2>/dev/null | awk '$4 ~ /^192\.168\.1\.50\// {print $2; exit}')
+fi
+if [ -z "$INTERFACE" ]; then
+  for dev_path in /sys/class/net/en*; do
+    [ -e "$dev_path" ] || continue
+    if [ "$(cat "$dev_path/operstate" 2>/dev/null)" = "up" ] && ls -d "$dev_path/device/ptp/"* >/dev/null 2>&1; then
+      INTERFACE=$(basename "$dev_path")
+      break
+    fi
+  done
+fi
+INTERFACE="${INTERFACE:-enp3s0}"
+
+if ! ip link show "$INTERFACE" >/dev/null 2>&1; then
+  echo "❌ 网卡不存在: $INTERFACE（当前有线口：$(ls /sys/class/net | grep -E '^en' | tr '\n' ' ')）"
+  exit 1
+fi
+LINK_STATE=$(cat "/sys/class/net/$INTERFACE/operstate" 2>/dev/null || echo "unknown")
+if [ "$LINK_STATE" != "up" ]; then
+  echo "⚠️  警告: 网卡 $INTERFACE 当前状态为 $LINK_STATE，请确认雷达网线和供电已接好！"
+fi
 
 # 1. 权限校验
 if [ "$EUID" -ne 0 ]; then
@@ -52,9 +75,23 @@ stdbuf -oL chrt -f 99 $PTP4L_BIN -i $INTERFACE -2 -m -l 6 > $PTP4L_LOG 2>&1 &
 PTP4L_PID=$!
 echo "✅ ptp4l 已启动 (PID: $PTP4L_PID) | 日志: $PTP4L_LOG"
 
-stdbuf -oL chrt -f 99 $PHC2SYS_BIN -c $INTERFACE -s CLOCK_REALTIME -O 0 > $PHC2SYS_LOG 2>&1 &
+stdbuf -oL chrt -f 99 $PHC2SYS_BIN -c $INTERFACE -s CLOCK_REALTIME -O 0 -m > $PHC2SYS_LOG 2>&1 &
 PHC2SYS_PID=$!
 echo "✅ phc2sys 已启动 (PID: $PHC2SYS_PID) | 日志: $PHC2SYS_LOG"
+
+sleep 1
+if ! kill -0 $PTP4L_PID 2>/dev/null; then
+  echo "❌ ptp4l 启动后异常退出，日志如下 ($PTP4L_LOG)："
+  cat $PTP4L_LOG
+  kill -9 $PHC2SYS_PID 2>/dev/null || true
+  exit 1
+fi
+if ! kill -0 $PHC2SYS_PID 2>/dev/null; then
+  echo "❌ phc2sys 启动后异常退出，日志如下 ($PHC2SYS_LOG)："
+  cat $PHC2SYS_LOG
+  kill -9 $PTP4L_PID 2>/dev/null || true
+  exit 1
+fi
 
 echo "========================================"
 echo "💡 提示: 脚本已挂起，按下 Ctrl+C 停止服务。"

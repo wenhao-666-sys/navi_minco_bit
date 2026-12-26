@@ -278,12 +278,19 @@ void MincoMpcController::extractGlobalVelocityAndYaw(const nav_msgs::msg::Odomet
     odom->pose.pose.orientation.x,
     odom->pose.pose.orientation.y,
     odom->pose.pose.orientation.z);
+  if (q.squaredNorm() > 1e-12) {
+    q.normalize();
+  } else {
+    q = Eigen::Quaterniond::Identity();
+  }
 
-  // 3. 3D 旋转：将倾斜机体系下的速度无损映射回与地面平行的全局系
+  // 3. 3D 旋转：将倾斜机体系下的线速度与角速度无损映射回与地面平行的全局系
   Eigen::Vector3d v_imu_global = q * v_body_imu;
+  Eigen::Vector3d omega_body_imu(
+    odom->twist.twist.angular.x, odom->twist.twist.angular.y, odom->twist.twist.angular.z);
 
-  // 4. 提取角速度与 Yaw 角
-  omega_global = odom->twist.twist.angular.z;
+  // 4. 提取世界系水平偏航角速度与 Yaw 角
+  omega_global = (q * omega_body_imu).z();
   yaw_global = tf2::getYaw(odom->pose.pose.orientation);
 
   // 5. 计算全局杆臂补偿 (将底盘水平安装偏置旋转到全局系)
@@ -709,14 +716,29 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   curr.y = pose.pose.position.y;
   curr.yaw = normalizeYaw(tf2::getYaw(pose.pose.orientation));
   if (latest_odom) {
-    double vx = latest_odom->twist.twist.linear.x;
-    double vy = latest_odom->twist.twist.linear.y;
-    double omega = latest_odom->twist.twist.angular.z;
-    double yaw = normalizeYaw(tf2::getYaw(latest_odom->pose.pose.orientation));
-    // extractGlobalVelocityAndYaw(latest_odom, vx, vy, omega, yaw);
-    compensateLeverArm(vx, vy, omega, yaw, curr.vx, curr.vy, curr.omega);
+    double yaw = 0.0;
+    extractGlobalVelocityAndYaw(latest_odom, curr.vx, curr.vy, curr.omega, yaw);
+    yaw = normalizeYaw(yaw);
+    // 旧 2D 杆臂补偿（-45° 倾斜雷达高速旋转时会丢失 Z 线速度与 Y 角速度分量）：
+    // double vx = latest_odom->twist.twist.linear.x;
+    // double vy = latest_odom->twist.twist.linear.y;
+    // double omega = latest_odom->twist.twist.angular.z;
+    // double yaw = normalizeYaw(tf2::getYaw(latest_odom->pose.pose.orientation));
+    // compensateLeverArm(vx, vy, omega, yaw, curr.vx, curr.vy, curr.omega);
 
-    // curr.yaw = normalizeYaw(yaw);
+    if (std::isfinite(yaw)) {
+      double odom_yaw_in_global = yaw;
+      if (!global_frame_.empty() && !odom_frame_.empty() && global_frame_ != odom_frame_ && tf_) {
+        try {
+          const auto tf_global_from_odom =
+            tf_->lookupTransform(global_frame_, odom_frame_, tf2::TimePointZero);
+          odom_yaw_in_global = normalizeYaw(
+            odom_yaw_in_global + tf2::getYaw(tf_global_from_odom.transform.rotation));
+        } catch (const tf2::TransformException &) {
+        }
+      }
+      curr.yaw = normalizeYaw(odom_yaw_in_global);
+    }
     // curr.vx = vx;
     // curr.vy = vy;
     // curr.omega = omega;
@@ -858,19 +880,21 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   // 5) 直接下发全局坐标系速度
   double vx_mpc = u_global.vx;
   double vy_mpc = u_global.vy;
-  double wz = fixed_wz_;
+  // 云台雷达与底盘旋转解耦：普通导航不输出 MPC 航向角速度，仅小陀螺模式输出 fixed_wz_。
+  double wz = use_small_gyro_mode_ ? fixed_wz_ : 0.0;
+  // if (!use_small_gyro_mode_) {
+  //   wz = std::min(mpc_config_.omega_max, std::max(mpc_config_.omega_min, u_global.omega));
+  // }
 
-  // 小陀螺模式：当启用时，始终输出固定的旋转速度，而不使用 MPC 输出的角速度。
-  if (!use_small_gyro_mode_) {
-    wz = std::min(mpc_config_.omega_max, std::max(mpc_config_.omega_min, u_global.omega));
-  }
-
-  double output_delay = 0.025;
-  double phase_delay = curr.omega * output_delay;
-  double cos_phase = std::cos(phase_delay);
-  double sin_phase = std::sin(phase_delay);
-  double vx = cos_phase * vx_mpc + sin_phase * vy_mpc;
-  double vy = -sin_phase * vx_mpc + cos_phase * vy_mpc;
+  // 相位超前补偿统一由 nav_serial_driver 按真实 3D 世界角速度与 odom_age 完成，避免与此处重复补偿。
+  // double output_delay = 0.025;
+  // double phase_delay = curr.omega * output_delay;
+  // double cos_phase = std::cos(phase_delay);
+  // double sin_phase = std::sin(phase_delay);
+  // double vx = cos_phase * vx_mpc + sin_phase * vy_mpc;
+  // double vy = -sin_phase * vx_mpc + cos_phase * vy_mpc;
+  double vx = vx_mpc;
+  double vy = vy_mpc;
   // 5) 处理 Nav2 setSpeedLimit
   if (speed_limit_ > 1e-6) {
     const double v_norm = std::hypot(vx, vy);

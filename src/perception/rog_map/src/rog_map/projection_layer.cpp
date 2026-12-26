@@ -51,8 +51,15 @@ CellType classifyCell(
   if (height_delta <= config.surface_height_delta_max) {
     cell.vertical_occupancy_ratio = 1.0F;
     cell.raw_reason = ProjectionClassReason::THIN_SURFACE;
-    // Temporary flat-field mode (2026-12-06): observed thin surfaces are obstacles.
-    // Original traversable behavior: cell.traversable = 1U; return CellType::PASSABLE;
+    // 2026-12-23: 恢复薄表面可通行（配合 sentry1.yaml 的 surface_height_delta_max=0.06），
+    // 消除倾斜地面/单层噪点进入 scan_z_min_abs=-0.28 后被误判为障碍，同时保持 >=10cm 垂直跨度障碍为 OCCUPIED。
+    // Temporary flat-field override (2026-12-06): cell.traversable = 0U; return CellType::OCCUPIED;
+    // 2026-12-26: 仅放行贴近扫描底界的薄表面（平地/微倾地面）；高于 scan_z_min_abs + 0.10 m 的
+    // 单/双层薄顶面（如 34 cm 积木、悬空台面、障碍边缘）判为 OCCUPIED，避免在 ESDF 中漏检挖洞。
+    if (stats.occupied_z_max_abs <= config.scan_z_min_abs + 0.10) {
+      cell.traversable = 1U;
+      return CellType::PASSABLE;
+    }
     cell.traversable = 0U;
     return CellType::OCCUPIED;
   }

@@ -108,27 +108,11 @@ bool MpcSolver::buildCondensedQP(const State & curr,
   }
 
   // Q_bar / R_bar (对角块)
-  // P1: Rotate Q at each horizon step to decompose tracking penalty
-  // into along-track (heading direction) and cross-track (perpendicular).
-  // Higher cross-track weight enforces precision on curves/narrow passages.
+  // 云台与底盘解耦、全向平移各向同性：直接使用配置的 Q 对角权重，避免按非切向 ref.yaw 旋转歪拉位置误差。
   Eigen::MatrixXd Q_bar = Eigen::MatrixXd::Zero(nX, nX);
   Eigen::MatrixXd R_bar = Eigen::MatrixXd::Zero(nU, nU);
   for (int i = 0; i < N; ++i) {
-    const double yaw_ref = ref_traj[i].yaw;
-    const double c = std::cos(yaw_ref);
-    const double s = std::sin(yaw_ref);
-    // Q_xy = R^T * diag(q_along, q_cross) * R  (R is 2D rotation by yaw_ref)
-    // R = [c, -s; s, c], so:
-    // Q_xy = [c*q_along*c + s*q_cross*s,   c*q_along*(-s) + s*q_cross*c;
-    //         (-s)*q_along*c + c*q_cross*s, (-s)*q_along*(-s) + c*q_cross*c]
-    const double qa = config_.q_along;
-    const double qc = config_.q_cross;
-    Q_bar(i * nx + 0, i * nx + 0) = qa * c * c + qc * s * s;
-    Q_bar(i * nx + 0, i * nx + 1) = (qc - qa) * c * s;
-    Q_bar(i * nx + 1, i * nx + 0) = (qc - qa) * c * s;
-    Q_bar(i * nx + 1, i * nx + 1) = qa * s * s + qc * c * c;
-    Q_bar(i * nx + 2, i * nx + 2) = config_.Q.z();  // yaw weight unchanged
-
+    Q_bar.block<3, 3>(i * nx, i * nx) = config_.Q.asDiagonal();
     R_bar.block<3, 3>(i * nu, i * nu) = config_.R.asDiagonal();
   }
 

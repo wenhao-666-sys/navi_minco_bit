@@ -10,6 +10,7 @@
 #include <limits>
 #include <pcl/filters/voxel_grid.h>
 #include <pcl_conversions/pcl_conversions.h>
+#include <tf2/LinearMath/Matrix3x3.h>
 #include <tf2_eigen/tf2_eigen.hpp>
 
 namespace icp_relocalization {
@@ -363,7 +364,7 @@ void GicpRosInterface::tfPublishTimerCallback()
     if (wait_for_initial_pose_ ? !tf_confirmed_ : !gicp_initialized_) {
       return;
     }
-    pose_snapshot = map_to_camera_init_;
+    pose_snapshot = tf_confirmed_ ? published_map_to_camera_init_ : map_to_camera_init_;
   }
   gicp_utils::publishCurrentTransform(tf_broadcaster_, map_frame_, pose_snapshot, this->now());
 }
@@ -380,14 +381,15 @@ void GicpRosInterface::relocalizeServiceCallback(
   mode_ = wait_for_initial_pose_ ? Mode::INITIAL_GUESS : Mode::MULTI_GUESS;
   if (wait_for_initial_pose_) {
     initial_pose_received_ = false;
-    std::lock_guard<std::mutex> lock(pose_mtx_);
-    tf_confirmed_ = false;
+    // 已确认过 TF 时保留 published_map_to_camera_init_ 继续广播，避免掐断 TF 触发 Nav2 bond 崩盘。
   }
   state_ = State::UNINITIALIZED;
   converged_count_ = 0;
   has_localized_once_ = false;
   has_last_successful_pose_ = false;
   has_initial_reference_pose_ = false;
+  manual_initial_pose_pending_ = false;
+  converging_reject_count_ = 0;
   convergence_poses_.clear();
   {
     std::lock_guard<std::mutex> lock(cloud_mtx_);
@@ -444,9 +446,12 @@ void GicpRosInterface::initialPoseCallback(
   // cloud keep the IMU world Z datum; a 2D ground click must not shift that Z.
   initial_pose_ = {pose.position.x - std::cos(yaw) * x + std::sin(yaw) * y,
     pose.position.y - std::sin(yaw) * x - std::cos(yaw) * y, 0.0, 0.0, 0.0, yaw};
+  bool had_confirmed_tf = false;
   {
     std::lock_guard<std::mutex> lock(pose_mtx_);
-    tf_confirmed_ = false;
+    // 若此前已确认过 TF，保持 tf_confirmed_ 与 published_map_to_camera_init_ 不变，
+    // 防止误点错误 2D Pose Estimate 后 TF 断流导致 planner_server 心跳超时卡死。
+    had_confirmed_tf = tf_confirmed_;
     gicp_initialized_ = false;
   }
   {
@@ -455,6 +460,8 @@ void GicpRosInterface::initialPoseCallback(
     current_accumulated_frames_ = 0;
   }
   initial_pose_received_ = true;
+  manual_initial_pose_pending_ = had_confirmed_tf;
+  converging_reject_count_ = 0;
   has_localized_once_ = false;
   has_last_successful_pose_ = false;
   has_initial_reference_pose_ = false;
@@ -514,6 +521,7 @@ void GicpRosInterface::publishDefaultPose()
   {
     std::lock_guard<std::mutex> lock(pose_mtx_);
     map_to_camera_init_ = default_transform;
+    published_map_to_camera_init_ = default_transform;
     gicp_initialized_ = true;
     pose_snapshot = map_to_camera_init_;
   }
@@ -908,8 +916,6 @@ void GicpRosInterface::runFSM()
       if (wait_for_initial_pose_) {
         initial_pose_received_ = false;
         state_ = State::UNINITIALIZED;
-        std::lock_guard<std::mutex> lock(pose_mtx_);
-        tf_confirmed_ = false;
         RCLCPP_WARN(get_logger(), "Localization timed out; use RViz 2D Pose Estimate again");
         return;
       }
@@ -1112,6 +1118,7 @@ void GicpRosInterface::runFSM()
       isInitialCorrectionAccepted(result.final_transformation, initial_dxy, initial_dyaw);
 
     if (quality_accepted && initial_guard_accepted) {
+      converging_reject_count_ = 0;
       if (has_localized_once_ && has_last_successful_pose_) {
         const Eigen::Matrix4f prev = last_successful_pose_;
         const Eigen::Matrix4f candidate = result.final_transformation;
@@ -1177,6 +1184,9 @@ void GicpRosInterface::runFSM()
         {
           std::lock_guard<std::mutex> lock(pose_mtx_);
           map_to_camera_init_ = representative;
+          published_map_to_camera_init_ = representative;
+          last_successful_pose_ = representative;
+          tf_confirmed_ = true;
         }
         std::cout << color_text::GREEN << "[GICP] Localization confirmed from " << converged_count_
                   << " independent windows: max_dxy=" << stability_xy << "m, max_dyaw=" << stability_yaw
@@ -1184,17 +1194,14 @@ void GicpRosInterface::runFSM()
         state_ = State::LOCALIZED;
         has_localized_once_ = true;
         has_last_successful_pose_ = true;
-        {
-          std::lock_guard<std::mutex> lock(pose_mtx_);
-          last_successful_pose_ = map_to_camera_init_;
-          tf_confirmed_ = true;
-        }
+        manual_initial_pose_pending_ = false;
+        converging_reject_count_ = 0;
 
         // Publish TF immediately, then keep periodic publish by tf timer
         Eigen::Matrix4f pose_snapshot = Eigen::Matrix4f::Identity();
         {
           std::lock_guard<std::mutex> lock(pose_mtx_);
-          pose_snapshot = map_to_camera_init_;
+          pose_snapshot = published_map_to_camera_init_;
         }
         gicp_utils::publishCurrentTransform(tf_broadcaster_, map_frame_, pose_snapshot, this->now());
         if (!enable_continuous_relocalization_) {
@@ -1270,6 +1277,35 @@ void GicpRosInterface::runFSM()
         0.0);
       converged_count_ = 0;
       convergence_poses_.clear();
+      if (manual_initial_pose_pending_) {
+        converging_reject_count_++;
+        const int revert_limit = std::max(1, max_tracking_lost_count_);
+        if (converging_reject_count_ >= revert_limit) {
+          bool has_confirmed = false;
+          {
+            std::lock_guard<std::mutex> lock(pose_mtx_);
+            has_confirmed = tf_confirmed_;
+            if (has_confirmed) {
+              map_to_camera_init_ = published_map_to_camera_init_;
+              last_successful_pose_ = published_map_to_camera_init_;
+            }
+          }
+          if (has_confirmed) {
+            manual_initial_pose_pending_ = false;
+            converging_reject_count_ = 0;
+            has_localized_once_ = true;
+            has_last_successful_pose_ = true;
+            has_initial_reference_pose_ = false;
+            tracking_lost_count_ = 0;
+            gicp_initialized_ = true;
+            state_ = State::LOCALIZED;
+            RCLCPP_WARN(get_logger(),
+              "Manual initial pose rejected %d times; reverting to last confirmed LOCALIZED pose.",
+              revert_limit);
+            break;
+          }
+        }
+      }
       state_ = State::UNINITIALIZED;
       gicp_initialized_ = false;
     }
@@ -1287,7 +1323,8 @@ void GicpRosInterface::runFSM()
     }
     double time_ms = 0.0;
     std::string final_stage;
-    const bool coarse_required = !fine_alignment_enabled_ || !coarse_first_window_only_;
+    const bool coarse_required =
+      !fine_alignment_enabled_ || !coarse_first_window_only_ || tracking_lost_count_ >= 2;
     auto result =
       runTwoStageAlignment(current_source_cloud_, initial_guess, coarse_required, time_ms, final_stage);
     const bool quality_accepted = isAlignmentAccepted(result);
@@ -1311,6 +1348,7 @@ void GicpRosInterface::runFSM()
         {
           std::lock_guard<std::mutex> lock(pose_mtx_);
           map_to_camera_init_ = candidate;
+          published_map_to_camera_init_ = candidate;
         }
         has_last_successful_pose_ = true;
         last_successful_pose_ = candidate;
@@ -1339,17 +1377,45 @@ void GicpRosInterface::runFSM()
       0.0);
 
     if (tracking_lost_count_ >= max_tracking_lost_count_) {
-      std::cerr << color_text::RED << "[GICP] Tracking lost reached threshold, fallback to UNINITIALIZED."
+      std::cerr << color_text::RED
+                << "[GICP] Tracking lost reached threshold; keeping last valid TF alive and re-converging."
                 << color_text::RESET << std::endl;
-      state_ = State::UNINITIALIZED;
-      gicp_initialized_ = false;
-      convergence_poses_.clear();
-      if (wait_for_initial_pose_) {
-        initial_pose_received_ = false;
+      Eigen::Matrix4f published_snapshot = Eigen::Matrix4f::Identity();
+      {
         std::lock_guard<std::mutex> lock(pose_mtx_);
-        tf_confirmed_ = false;
-        RCLCPP_WARN(get_logger(), "Tracking lost: stop the robot and use RViz 2D Pose Estimate again");
+        published_snapshot = tf_confirmed_ ? published_map_to_camera_init_ : map_to_camera_init_;
+        // 若本帧配准质量达标但仅因漂移超跳变阈值被拒，直接以该候选为种子进入 3 窗粗+精重验证；
+        // 否则围绕最近一次确认位姿重新粗+精收敛，全过程保持 published_map_to_camera_init_ 继续发 TF。
+        map_to_camera_init_ = quality_accepted ? result.final_transformation : published_snapshot;
       }
+      const Eigen::Matrix3f rot = published_snapshot.block<3, 3>(0, 0);
+      tf2::Matrix3x3 m(
+        rot(0, 0), rot(0, 1), rot(0, 2),
+        rot(1, 0), rot(1, 1), rot(1, 2),
+        rot(2, 0), rot(2, 1), rot(2, 2));
+      double r = 0.0;
+      double p = 0.0;
+      double y = 0.0;
+      m.getRPY(r, p, y);
+      initial_pose_ = {
+        static_cast<double>(published_snapshot(0, 3)),
+        static_cast<double>(published_snapshot(1, 3)),
+        static_cast<double>(published_snapshot(2, 3)),
+        r,
+        p,
+        y};
+      has_last_successful_pose_ = false;
+      has_initial_reference_pose_ = false;
+      tracking_lost_count_ = 0;
+      manual_initial_pose_pending_ = false;
+      converging_reject_count_ = 0;
+      converged_count_ = 0;
+      convergence_poses_.clear();
+      gicp_initialized_ = true;
+      state_ = State::CONVERGING;
+      RCLCPP_WARN(get_logger(),
+        "Tracking lost: keeping last confirmed TF alive while auto re-converging "
+        "(you can also use RViz 2D Pose Estimate at any time)");
     }
     break;
   }

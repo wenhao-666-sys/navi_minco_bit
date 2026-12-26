@@ -3,3 +3,8 @@ nav_serial_driver:
     port_name: /dev/rm_nav0
     baud_rate: 921600
     command_timeout: 0.25
+    rotate_to_gimbal_yaw: true
+    odom_topic: /aft_mapped_to_init
+    odom_timeout: 0.5
+    gimbal_yaw_offset: 0.0
+    gimbal_yaw_lead_time: 0.039

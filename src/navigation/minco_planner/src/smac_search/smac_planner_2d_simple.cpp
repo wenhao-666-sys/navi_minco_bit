@@ -346,14 +346,59 @@ bool SmacPlanner2DSimple::createPath(const unsigned int & start_x,
     return !isESDFCollision(mx, my);
   };
 
-  if (!is_traversable(goal_index)) {
-    const unsigned char goal_cost = charmap[static_cast<size_t>(goal_index)];
-    logFailure("goal cell is not traversable, cost=" + std::to_string(static_cast<unsigned int>(goal_cost)),
-      start_x,
-      start_y,
-      goal_x,
-      goal_y);
-    return false;
+  const float tol_cells =
+    (costmap_resolution_ > 1e-9) ? static_cast<float>(tolerance_ / costmap_resolution_) : tolerance_;
+  const float tol_sq = tol_cells * tol_cells;
+
+  unsigned int effective_goal_x = goal_x;
+  unsigned int effective_goal_y = goal_y;
+  uint64_t effective_goal_index = goal_index;
+  if (!is_traversable(effective_goal_index)) {
+    bool found_tol_goal = false;
+    const int radius = static_cast<int>(std::floor(tol_cells));
+    if (radius > 0) {
+      float best_dist_sq = std::numeric_limits<float>::infinity();
+      for (int dy = -radius; dy <= radius; ++dy) {
+        const int cy = static_cast<int>(goal_y) + dy;
+        if (cy < 0 || cy >= static_cast<int>(size_y_)) {
+          continue;
+        }
+        for (int dx = -radius; dx <= radius; ++dx) {
+          const float d_sq = static_cast<float>(dx * dx + dy * dy);
+          if (d_sq > tol_sq || d_sq >= best_dist_sq) {
+            continue;
+          }
+          const int cx = static_cast<int>(goal_x) + dx;
+          if (cx < 0 || cx >= static_cast<int>(size_x_)) {
+            continue;
+          }
+          const uint64_t cand_index =
+            static_cast<uint64_t>(cy) * static_cast<uint64_t>(size_x_) + static_cast<uint64_t>(cx);
+          if (is_traversable(cand_index)) {
+            best_dist_sq = d_sq;
+            effective_goal_x = static_cast<unsigned int>(cx);
+            effective_goal_y = static_cast<unsigned int>(cy);
+            effective_goal_index = cand_index;
+            found_tol_goal = true;
+          }
+        }
+      }
+    }
+    if (!found_tol_goal) {
+      const unsigned char goal_cost = charmap[static_cast<size_t>(goal_index)];
+      double esdf_dist = std::numeric_limits<double>::quiet_NaN();
+      const bool has_esdf = getESDFDistance(goal_x, goal_y, esdf_dist);
+      std::string reason = "goal cell is not traversable, cost=" +
+                           std::to_string(static_cast<unsigned int>(goal_cost));
+      if (has_esdf) {
+        reason += ", esdf_dist=" + std::to_string(esdf_dist) +
+                  ", collision_dist=" + std::to_string(collision_distance_);
+      } else {
+        reason += ", esdf_dist=unavailable";
+      }
+      logFailure(reason, start_x, start_y, goal_x, goal_y);
+      return false;
+    }
   }
 
   const float step_cardinal = static_cast<float>(costmap_resolution_);
@@ -361,16 +406,12 @@ bool SmacPlanner2DSimple::createPath(const unsigned int & start_x,
   const float D = step_cardinal;
   const float D2 = step_diagonal;
 
-  const auto heuristic = [D, D2, goal_x, goal_y](const unsigned int x, const unsigned int y) {
-    const unsigned int dx = (x > goal_x) ? (x - goal_x) : (goal_x - x);
-    const unsigned int dy = (y > goal_y) ? (y - goal_y) : (goal_y - y);
+  const auto heuristic = [D, D2, effective_goal_x, effective_goal_y](const unsigned int x, const unsigned int y) {
+    const unsigned int dx = (x > effective_goal_x) ? (x - effective_goal_x) : (effective_goal_x - x);
+    const unsigned int dy = (y > effective_goal_y) ? (y - effective_goal_y) : (effective_goal_y - y);
     const unsigned int min_d = (dx < dy) ? dx : dy;
     return D * static_cast<float>(dx + dy) + (D2 - 2.0f * D) * static_cast<float>(min_d);
   };
-
-  const float tol_cells =
-    (costmap_resolution_ > 1e-9) ? static_cast<float>(tolerance_ / costmap_resolution_) : tolerance_;
-  const float tol_sq = tol_cells * tol_cells;
 
   // Min-heap open list
   std::priority_queue<NodeMin, std::vector<NodeMin>, std::greater<NodeMin>> open;
@@ -381,7 +422,7 @@ bool SmacPlanner2DSimple::createPath(const unsigned int & start_x,
   parent_[static_cast<size_t>(start_index)] = -1;
   open.push(NodeMin{start_index, heuristic(start_x, start_y)});
 
-  uint64_t goal_reached_index = goal_index;
+  uint64_t goal_reached_index = effective_goal_index;
   bool goal_reached = false;
   int iterations = 0;
 
@@ -466,7 +507,7 @@ bool SmacPlanner2DSimple::createPath(const unsigned int & start_x,
     }
   }
 
-  if (!goal_reached && closed_[static_cast<size_t>(goal_index)] != planning_id_) {
+  if (!goal_reached && closed_[static_cast<size_t>(effective_goal_index)] != planning_id_) {
     logFailure(iterations >= max_iterations_ ? "max iterations reached before goal" : "open set exhausted before goal",
       start_x,
       start_y,
@@ -477,7 +518,7 @@ bool SmacPlanner2DSimple::createPath(const unsigned int & start_x,
   }
 
   // Backtrace (goal -> start). Caller expects reversed ordering.
-  uint64_t index = goal_reached ? goal_reached_index : goal_index;
+  uint64_t index = goal_reached ? goal_reached_index : effective_goal_index;
   for (;;) {
     const uint64_t y = index / static_cast<uint64_t>(size_x_);
     const uint64_t x = index - y * static_cast<uint64_t>(size_x_);

@@ -56,6 +56,7 @@ struct ProjectionLayerConfig
 {
   bool unknown_as_occupied{false};
   int min_observed_voxels{2};
+  double scan_z_min_abs{-0.28};
   double surface_height_delta_max{0.10};
   double wall_height_delta_min{0.20};
   double wall_occupancy_ratio_min{0.80};
