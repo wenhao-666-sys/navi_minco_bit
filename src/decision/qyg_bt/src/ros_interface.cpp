@@ -33,11 +33,19 @@ RosInterface::RosInterface(const BT::Blackboard::Ptr & blackboard)
 {
   const auto game_topic = declare_parameter<std::string>("game_status_topic", "/qyg/input/game_status");
   const auto status_topic = declare_parameter<std::string>("decision_status_topic", "/qyg/decision/status");
+  input_source_ = declare_parameter<std::string>("input_source", "web");
+  if (input_source_ != "web" && input_source_ != "referee") {
+    throw std::invalid_argument("input_source必须为web或referee");
+  }
   action_name_ = declare_parameter<std::string>("navigate_action", "navigate_to_pose");
   game_timeout_sec_ = declare_parameter<double>("game_timeout_sec", 3.0);
   robot_timeout_sec_ = declare_parameter<double>("robot_timeout_sec", 1.0);
   vision_timeout_sec_ = declare_parameter<double>("vision_timeout_sec", 0.2);
   const double vision_lost_delay = declare_parameter<double>("vision_lost_delay_sec", 1.0);
+  expected_game_type_ = declare_parameter<int>("expected_game_type", 4);
+  if (expected_game_type_ < 1 || expected_game_type_ > 5) {
+    throw std::invalid_argument("expected_game_type必须是通信协议定义的1至5");
+  }
   const bool goal_configured = declare_parameter<bool>("center_goal_configured", false);
   geometry_msgs::msg::PoseStamped center_goal;
   center_goal.header.frame_id = declare_parameter<std::string>("map_frame", "map");
@@ -72,6 +80,7 @@ RosInterface::RosInterface(const BT::Blackboard::Ptr & blackboard)
   supply_goal.pose.orientation.w = std::cos(supply_half_yaw);
   blackboard_->set("game_status", qyg_interfaces::msg::GameStatus{});
   blackboard_->set("game_status_received", false);
+  blackboard_->set("match_generation", uint64_t{0});
   blackboard_->set("game_status_received_at", SteadyClock::time_point{});
   blackboard_->set("robot_status", qyg_interfaces::msg::RobotStatus{});
   blackboard_->set("robot_status_received", false);
@@ -101,11 +110,21 @@ RosInterface::RosInterface(const BT::Blackboard::Ptr & blackboard)
   status_pub_ = create_publisher<std_msgs::msg::String>(status_topic, 10);
   game_sub_ = create_subscription<qyg_interfaces::msg::GameStatus>(game_topic, 10,
     [this](const qyg_interfaces::msg::GameStatus::SharedPtr msg) {
+      const auto previous = blackboard_->get<qyg_interfaces::msg::GameStatus>("game_status");
+      if (msg->game_type == expected_game_type_ &&
+        msg->game_progress == qyg_interfaces::msg::GameStatus::RUNNING &&
+        msg->stage_remain_time > 0 &&
+        (!blackboard_->get<bool>("game_status_received") ||
+        previous.game_progress != qyg_interfaces::msg::GameStatus::RUNNING ||
+        previous.game_type != expected_game_type_))
+      {
+        blackboard_->set("match_generation", blackboard_->get<uint64_t>("match_generation") + 1);
+      }
       blackboard_->set("game_status", *msg);
       blackboard_->set("game_status_received", true);
       blackboard_->set("game_status_received_at", SteadyClock::now());
       if (msg->game_progress != qyg_interfaces::msg::GameStatus::RUNNING ||
-        msg->game_type != 4 || msg->stage_remain_time == 0)
+        msg->game_type != expected_game_type_ || msg->stage_remain_time == 0)
       {
         cancelNavigation();
       }
@@ -171,8 +190,9 @@ bool RosInterface::gameReady()
     return false;
   }
   const auto game = blackboard_->get<qyg_interfaces::msg::GameStatus>("game_status");
-  if (game.game_type != 4 || game.game_progress > 5) {
-    setTask("WAITING_GAME", "需要有效的 RMUL 3V3 比赛状态（game_type=4，阶段为 0-5）");
+  if (game.game_type != expected_game_type_ || game.game_progress > 5) {
+    setTask("WAITING_GAME", "等待有效比赛状态：game_type=" +
+      std::to_string(expected_game_type_) + "，阶段为0-5");
     return false;
   }
   if (game.game_progress != qyg_interfaces::msg::GameStatus::RUNNING) {
@@ -440,8 +460,18 @@ void RosInterface::publishStatus()
   const auto nav_goal = blackboard_->get<geometry_msgs::msg::PoseStamped>("nav_goal");
   const auto game = blackboard_->get<qyg_interfaces::msg::GameStatus>("game_status");
   std::ostringstream json;
+  std::string tree_xml;
+  get_parameter("tree_xml", tree_xml);
   json << std::setprecision(10) << "{\"schema_version\":1,\"task\":"
        << jsonString(blackboard_->get<std::string>("current_task"))
+       << ",\"tree_xml\":" << jsonString(tree_xml)
+       << ",\"input_source\":" << jsonString(input_source_)
+       << ",\"game_topic\":" << jsonString(game_sub_->get_topic_name())
+       << ",\"robot_topic\":" << jsonString(robot_status_sub_->get_topic_name())
+       << ",\"vision_topic\":" << jsonString(vision_sub_->get_topic_name())
+       << ",\"expected_game_type\":" << expected_game_type_
+       << ",\"game_timeout_sec\":" << game_timeout_sec_
+       << ",\"robot_timeout_sec\":" << robot_timeout_sec_
        << ",\"reason\":" << jsonString(blackboard_->get<std::string>("decision_reason"))
        << ",\"navigation_state\":" << jsonString(blackboard_->get<std::string>("navigation_state"))
        << ",\"action_name\":" << jsonString(action_name_)
@@ -479,6 +509,64 @@ void RosInterface::publishStatus()
          << ",\"game_progress\":" << static_cast<unsigned>(game.game_progress)
          << ",\"stage_remain_time\":" << game.stage_remain_time
          << ",\"sync_time_stamp\":" << jsonString(std::to_string(game.sync_time_stamp)) << '}';
+  } else {
+    json << "null";
+  }
+  const bool robot_received = blackboard_->get<bool>("robot_status_received");
+  json << ",\"robot_received\":" << (robot_received ? "true" : "false")
+       << ",\"robot_age_sec\":";
+  if (robot_received) {
+    json << std::chrono::duration<double>(current -
+      blackboard_->get<SteadyClock::time_point>("robot_status_received_at")).count();
+  } else {
+    json << "null";
+  }
+  json << ",\"robot_status\":";
+  if (robot_received) {
+    const auto robot = blackboard_->get<qyg_interfaces::msg::RobotStatus>("robot_status");
+    json << "{\"robot_id\":" << static_cast<unsigned>(robot.robot_id)
+         << ",\"robot_level\":" << static_cast<unsigned>(robot.robot_level)
+         << ",\"current_hp\":" << robot.current_hp << ",\"maximum_hp\":" << robot.maximum_hp
+         << ",\"shooter_barrel_cooling_value\":" << robot.shooter_barrel_cooling_value
+         << ",\"shooter_barrel_heat_limit\":" << robot.shooter_barrel_heat_limit
+         << ",\"chassis_power_limit\":" << robot.chassis_power_limit
+         << ",\"bullet_speed_limit\":";
+    if (std::isfinite(robot.bullet_speed_limit)) {
+      json << robot.bullet_speed_limit;
+    } else {
+      json << "null";
+    }
+    json << ",\"chassis_power_enabled\":" << (robot.chassis_power_enabled ? "true" : "false")
+         << ",\"gimbal_power_enabled\":" << (robot.gimbal_power_enabled ? "true" : "false")
+         << ",\"shooter_power_enabled\":" << (robot.shooter_power_enabled ? "true" : "false") << '}';
+  } else {
+    json << "null";
+  }
+  const bool vision_received = blackboard_->get<bool>("vision_received");
+  json << ",\"vision_received\":" << (vision_received ? "true" : "false")
+       << ",\"vision_valid\":" << (blackboard_->get<bool>("target_valid") ? "true" : "false")
+       << ",\"vision_pause_active\":" << (blackboard_->get<bool>("vision_pause_active") ? "true" : "false")
+       << ",\"vision_timeout_sec\":" << vision_timeout_sec_ << ",\"vision_age_sec\":";
+  if (vision_received) {
+    json << std::chrono::duration<double>(current -
+      blackboard_->get<SteadyClock::time_point>("vision_received_at")).count();
+  } else {
+    json << "null";
+  }
+  json << ",\"patrol\":";
+  int count = 0;
+  if (blackboard_->get<int>("patrol_count", count)) {
+    json << "{\"csv_path\":" << jsonString(blackboard_->get<std::string>("patrol_csv_path"))
+         << ",\"count\":" << count << ",\"current_point\":";
+    if (count > 0) {
+      json << blackboard_->get<int>("patrol_index") + 1;
+    } else {
+      json << "null";
+    }
+    json << ",\"loaded\":" << (count > 0 ? "true" : "false")
+         << ",\"waiting\":" << (blackboard_->get<bool>("patrol_waiting") ? "true" : "false")
+         << ",\"wait_remaining_sec\":" << blackboard_->get<double>("patrol_wait_remaining_sec")
+         << ",\"load_error\":" << jsonString(blackboard_->get<std::string>("patrol_load_error")) << '}';
   } else {
     json << "null";
   }

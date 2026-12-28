@@ -50,9 +50,11 @@ private:
   rclcpp_action::Client<Navigation>::SharedPtr nav_client_;
   GoalHandle::SharedPtr goal_handle_;
   std::string action_name_;
+  std::string input_source_;
   double game_timeout_sec_;
   double robot_timeout_sec_;
   double vision_timeout_sec_;
+  int expected_game_type_;
   bool goal_response_pending_{false};
   bool cancel_requested_{false};
   bool cancel_sent_{false};

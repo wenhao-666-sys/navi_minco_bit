@@ -78,8 +78,11 @@ def validate_values(fields, values):
 
 
 class TestPanel(Node):
-    def __init__(self):
+    def __init__(self, input_source='web', vision_topic=VISION_TOPIC, profile='center'):
         super().__init__('qyg_test_web')
+        if input_source not in ('web', 'referee') or profile not in ('center', 'pvp'):
+            raise ValueError('输入来源或任务类型无效')
+        self.settings = dict(input_source=input_source, vision_topic=vision_topic, profile=profile)
         self.lock = threading.RLock()
         self.jobs = queue.Queue()
         self.schema = {}
@@ -96,7 +99,7 @@ class TestPanel(Node):
             values = {field: getattr(message, field) for field in fields}
             if name == 'GameStatus':
                 values.update(game_type=4, game_progress=1, stage_remain_time=300)
-            topic = '/qyg/input/' + suffix
+            topic = ('/qyg/input/' if input_source == 'web' else '/qyg/referee/') + suffix
             self.schema[name] = dict(command=command, label=label, topic=topic,
                                      fields=fields, default_rate=rate,
                                      constants={k: getattr(cls, k) for k in dir(cls)
@@ -104,9 +107,11 @@ class TestPanel(Node):
             self.groups[name] = dict(values=values, enabled=False, rate_hz=rate or 1.0,
                                      countdown=False, updated_at=time.monotonic(),
                                      next_at=0.0, last_sent=None)
-            self.publishers_by_message[name] = self.create_publisher(cls, topic, 10)
+            if input_source == 'web':
+                self.publishers_by_message[name] = self.create_publisher(cls, topic, 10)
         self.vision = dict(enabled=False, reference_valid=False, next_at=0.0, last_sent=None)
-        self.vision_pub = self.create_publisher(GimbalCmd, VISION_TOPIC, qos_profile_sensor_data)
+        self.vision_pub = (self.create_publisher(GimbalCmd, VISION_TOPIC, qos_profile_sensor_data)
+                           if vision_topic == VISION_TOPIC else None)
         self.create_subscription(String, '/qyg/decision/status', self.receive_feedback, 10)
         # 100 Hz 调度覆盖面板最高 50 Hz；各消息仍按自己的截止时刻发布。
         self.create_timer(0.01, self.tick, clock=Clock(clock_type=ClockType.STEADY_TIME))
@@ -131,7 +136,22 @@ class TestPanel(Node):
         except (ValueError, TypeError):
             return
 
+    def capabilities(self, now):
+        feedback = self.feedback or {}
+        fresh = self.feedback_at is not None and 0 <= now - self.feedback_at <= 2.0
+        actual_source = feedback.get('input_source') if fresh else None
+        actual_vision = feedback.get('vision_topic') if fresh else None
+        return dict(
+            referee_publish=self.settings['input_source'] == 'web' and actual_source in (None, 'web'),
+            vision_publish=self.settings['vision_topic'] == VISION_TOPIC and
+                actual_vision in (None, VISION_TOPIC),
+            source_mismatch=actual_source is not None and actual_source != self.settings['input_source'],
+            vision_mismatch=actual_vision is not None and actual_vision != self.settings['vision_topic'],
+        )
+
     def send(self, name, now):
+        if not self.capabilities(now)['referee_publish']:
+            raise ValueError('真实裁判输入为只读，或页面来源与决策不一致；未发送模拟消息')
         group = self.groups[name]
         values = dict(group['values'])
         if name == 'GameStatus' and group['countdown']:
@@ -156,6 +176,8 @@ class TestPanel(Node):
             state = body.get('state')
             if state not in ('valid', 'invalid', 'stop'):
                 raise ValueError('视觉状态必须为 valid、invalid 或 stop')
+            if state != 'stop' and not self.capabilities(time.monotonic())['vision_publish']:
+                raise ValueError('决策未选择Web视觉测试话题，不能发送模拟视觉')
             self.vision['enabled'] = state != 'stop'
             if state != 'stop':
                 now = time.monotonic()
@@ -175,6 +197,8 @@ class TestPanel(Node):
             return
         if operation not in ('once', 'start'):
             raise ValueError('未知发送操作')
+        if not self.capabilities(time.monotonic())['referee_publish']:
+            raise ValueError('真实裁判输入为只读，或页面来源与决策不一致；未发送模拟消息')
         values = validate_values(self.schema[name]['fields'], body.get('values'))
         if type(body.get('rate_hz', 1.0)) not in (int, float):
             raise ValueError('频率必须是数值')
@@ -194,6 +218,8 @@ class TestPanel(Node):
         self.event(('周期发送 ' if operation == 'start' else '发送一次 ') + name)
 
     def send_vision(self, now):
+        if not self.capabilities(now)['vision_publish'] or self.vision_pub is None:
+            raise ValueError('当前视觉输入为只读，未发送模拟视觉')
         message = GimbalCmd()
         message.header.stamp = self.get_clock().now().to_msg()
         message.reference_valid = self.vision['reference_valid']
@@ -218,6 +244,16 @@ class TestPanel(Node):
                 finally:
                     done.set()
             now = time.monotonic()
+            capabilities = self.capabilities(now)
+            if not capabilities['referee_publish']:
+                if any(group['enabled'] for group in self.groups.values()):
+                    self.event('模拟裁判发布已锁定：请核对启动来源和决策反馈')
+                for group in self.groups.values():
+                    group['enabled'] = False
+            if not capabilities['vision_publish']:
+                if self.vision['enabled']:
+                    self.event('决策未选择Web视觉测试，已停止模拟视觉')
+                self.vision['enabled'] = False
             if now - self.browser_seen > 3.0:
                 if any(g['enabled'] for g in self.groups.values()) or self.vision['enabled']:
                     self.event('页面已失联超过 3 秒，停止周期测试数据')
@@ -241,16 +277,37 @@ class TestPanel(Node):
             groups = {}
             for name, group in self.groups.items():
                 value = copy.deepcopy(group)
+                value.update(observed=False, source_age_sec=None, source_fresh=False)
+                if self.settings['input_source'] == 'referee':
+                    # Display only data actually observed by the decision node.
+                    keys = {'GameStatus': ('game_status', 'game_received', 'game_age_sec', 'game_timeout_sec'),
+                            'RobotStatus': ('robot_status', 'robot_received', 'robot_age_sec', 'robot_timeout_sec')}
+                    value['values'] = {field: None for field in self.schema[name]['fields']}
+                    if name in keys and self.feedback:
+                        data_key, received_key, age_key, timeout_key = keys[name]
+                        observed = self.feedback.get(data_key)
+                        if self.feedback.get(received_key) and isinstance(observed, dict):
+                            value['observed'] = True
+                            value['values'] = {field: observed.get(field) for field in self.schema[name]['fields']}
+                            age = self.feedback.get(age_key)
+                            if isinstance(age, (int, float)) and math.isfinite(age) and self.feedback_at is not None:
+                                value['source_age_sec'] = age + now - self.feedback_at
+                                timeout = self.feedback.get(timeout_key, 3.0 if name == 'GameStatus' else 1.0)
+                                value['source_fresh'] = (type(timeout) in (int, float) and
+                                                         math.isfinite(timeout) and timeout > 0 and
+                                                         0 <= value['source_age_sec'] <= timeout and
+                                                         now - self.feedback_at <= 2.0)
                 value['last_sent_age_sec'] = None if value['last_sent'] is None else now - value['last_sent']
                 # uint64 通过十进制字符串传给 JS，避免超过 2^53 后丢精度。
                 for field, kind in self.schema[name]['fields'].items():
-                    if kind in ('uint64', 'int64'):
+                    if kind in ('uint64', 'int64') and value['values'][field] is not None:
                         value['values'][field] = str(value['values'][field])
                 groups[name] = value
             vision = dict(enabled=self.vision['enabled'], reference_valid=self.vision['reference_valid'],
                           topic=VISION_TOPIC, rate_hz=20,
                           last_sent_age_sec=None if self.vision['last_sent'] is None else now - self.vision['last_sent'])
             return dict(groups=groups, vision=vision, feedback=copy.deepcopy(self.feedback),
+                        mode=dict(self.settings, **self.capabilities(now)),
                         feedback_age_sec=None if self.feedback_at is None else now - self.feedback_at,
                         events=list(self.events), ros_ok=rclpy.ok())
 
@@ -276,6 +333,7 @@ def handler_for(panel, assets, token):
             path = urlsplit(self.path).path
             if path == '/api/schema':
                 self.reply(200, dict(messages=panel.schema, token=token,
+                                     settings=panel.settings,
                                      ros_domain_id=panel.context.get_domain_id()))
             elif path == '/api/state':
                 self.reply(200, panel.snapshot())
@@ -313,13 +371,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', default='127.0.0.1')
     parser.add_argument('--port', type=int, default=2351)
+    parser.add_argument('--input-source', choices=['web', 'referee'], default='web')
+    parser.add_argument('--vision-topic', default=VISION_TOPIC)
+    parser.add_argument('--profile', choices=['center', 'pvp'], default='center')
     args, ros_args = parser.parse_known_args()
     assets = Path(__file__).resolve().parents[1] / 'web'
     if not assets.is_dir():
         from ament_index_python.packages import get_package_share_directory
         assets = Path(get_package_share_directory('qyg_bt')) / 'web'
     rclpy.init(args=ros_args)
-    panel = TestPanel()
+    panel = TestPanel(args.input_source, args.vision_topic, args.profile)
     executor = SingleThreadedExecutor()
     executor.add_node(panel)
     server = ThreadingHTTPServer((args.host, args.port), handler_for(panel, assets, secrets.token_urlsafe(24)))

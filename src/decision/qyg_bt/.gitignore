@@ -1,0 +1,6 @@
+# Keep the PVP input template and focused tests despite repository-wide CSV/test ignores.
+!config/pvp_waypoints.csv
+!test/
+!test/test_patrol_points.cpp
+!test/test_pvp_launch.py
+!test/test_web_modes.py

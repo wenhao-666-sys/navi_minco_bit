@@ -1,8 +1,10 @@
 # QYG 最小中心点决策与本地 Web
 
-当前有两个导航任务：开赛后默认前往中心点；血量低于100时返回补给区，严格超过300退出补给。优先级为补给、视觉暂停、中心点：普通导航遇有效目标时取消，连续新鲜false满1秒且旧目标结束后释放，断流保持暂停；补给不受视觉打断。比赛和血量门控仍保留；补给坐标默认未配置。不实现实际停稳确认、RFID入区、完整复活虚弱、巡逻、姿态或资源兑换，射击仍由视觉与电控负责。
+首次接手请先读源码目录中的 [AI 交接指南](AI_HANDOFF.md)，其中列出了 GitHub 交付范围、依赖、启动模式和不接实车的验证步骤。
 
-当前 `config/center.yaml` 已使用用户通过 RViz 提供的中心点附近调试位置：map 下 x=6.57854700088501、y=4.342596530914307，并设置 `center_goal_configured=true`；点击点不含朝向，保留 yaw=0°。这是用户选定的导航位置，不代表裁判系统确认的控制区中心。无有效地图或希望只测试等待状态时，将 `center_goal_configured` 设为 false；C++ 内置默认值仍为 false。
+默认 `center.xml` 有两个导航任务：开赛后默认前往中心点；血量低于100时返回补给区，严格超过300退出补给。优先级为补给、视觉暂停、中心点：普通导航遇有效目标时取消，连续新鲜false满1秒且旧目标结束后释放，断流保持暂停；补给不受视觉打断。比赛和血量门控仍保留；该树不实现实际停稳确认、RFID入区、完整复活虚弱、巡逻、姿态或资源兑换，射击仍由视觉与电控负责。独立的 PVP CSV 巡逻见文末。
+
+当前 `config/center.yaml` 已启用原场地的中心点和补给点。换地图后请先核对两处坐标和朝向。只测试等待状态时，在配置副本中将 `center_goal_configured` 和 `supply_goal_configured` 都设为 false，再通过 `params_file` 加载该副本。
 
 ## 图片中的“当前任务＋选择原因”已经如何实现
 
@@ -84,7 +86,7 @@ ReactiveSequence
 <NavigateToGoal name="前往中心点" goal="{center_goal}"
                 goal_configured="{center_goal_configured}" task="center" keep_running="true"/>
 
-<!-- 已加入活动树，但补给区坐标默认尚未配置 -->
+<!-- 补给区目标已在 center.yaml 中启用 -->
 <NavigateToGoal name="返回补给区" goal="{supply_goal}"
                 goal_configured="{supply_goal_configured}" task="supply" keep_running="true"/>
 <!-- 后续用法示例，尚未加入活动树 -->
@@ -98,7 +100,7 @@ ReactiveSequence
 | keep_running | bool | 默认 false；true 时在到达或失败后仍向父节点返回RUNNING，保持当前任务直至外层条件切换 |
 | task | string | 默认 navigation；任务标识，center 保留原中心点状态显示 |
 
-当前 center_goal、supply_goal 及各自的配置有效标志均从 center.yaml 初始化，补给目标默认未启用。advance_goal 仍只是示例，需要后续写入真实 PoseStamped。位姿包含 frame_id、x/y/z、四元数；朝向为 0°时四元数应为 x=0、y=0、z=0、w=1。
+当前 center_goal、supply_goal 及各自的配置有效标志均从 center.yaml 初始化。advance_goal 仍只是示例，需要后续写入真实 PoseStamped。位姿包含 frame_id、x/y/z、四元数；朝向为 0°时四元数应为 x=0、y=0、z=0、w=1。
 
 ```cpp
 // 示例：pose 必须先由实际坐标或配置构造完成。
@@ -166,12 +168,12 @@ vision_lost_delay_sec: 1.0
 - 进入条件：有效血量为 1～99。恰好 100 且此前没有补给需求时，继续中心点任务。
 - 任务保持：进入后即使血量超过100，仍保持 supply_required=true，直到 current_hp>300；恰好300仍保持。maximum_hp仅用于输入有效性检查，不再作为退出阈值。血量超过300即可解除需求，不强制等待导航到达。
 - 优先级为补给、视觉暂停、中心点；视觉不会打断低血补给。通用导航动作负责取消旧目标、等待终态后交接；切换回中心点时重新执行导航，不继承旧到达结果。
-- 目标暂未确认：supply_goal_configured=false，触发补给时显示 WAITING_GOAL，停止推进中心点任务，不发送供占位的 (0,0)。
+- 若手动设置 supply_goal_configured=false，触发补给时显示 WAITING_GOAL，停止推进中心点任务，不发送占位目标。
 - 目标配置后，到达显示 WAITING_RECOVERY，等待新鲜血量严格超过300。尚未接入 RFID，因此到达不代表已进入有效补给区，回血由裁判反馈确认。
 - 补给导航失败时显示 SUPPLY_NAV_FAILED，通过导航动作的keep_running保持需求，不跌落到中心点，也不无限重发。血量超过300或新一轮准备后才退出该需求。
 - 0 血量由 RobotHealthReady 阻断；非比赛阶段重置本轮 supply_required。没有实现完整复活/虚弱状态机。
 
-补给目标配置使用已有 map_frame，填写实际 supply_x、supply_y、supply_yaw_deg，再把 supply_goal_configured 改为 true，重启决策读取。当前位置未确定，文件中的零值仅为未启用占位。
+补给目标配置使用已有 map_frame，填写实际 supply_x、supply_y、supply_yaw_deg，确认 supply_goal_configured 为 true 后重启决策读取。
 
 Web 测试时，先给 RobotStatus 填写 current_hp=400、maximum_hp=400（示例）、按10 Hz周期发送，再开始比赛。改为99并应用后应进入补给；改为100/200/300仍保持；改为301则重新选择中心点。未触发过补给时，100～300不会自行触发。停止血量周期发送超过1秒后应进入WAITING_ROBOT。以上为源码预期，未进行本次C++运行验证。
 
@@ -332,7 +334,7 @@ center_yaw_deg: <确认后的朝向，度>
 ## 边界与检查
 
 - “到达中心目标”只根据 Nav2 成功终态，不等于 RFID 入区或裁判控制归属；本次没有实现占领确认。
-- 当前树已使用本机血量，视觉仍未参与运动选择；供电故障、碰撞和真实源数据年龄等安全判断尚未实现，不把本版视作完整比赛安全系统。血量时效依据本机接收时刻，电控重复转发旧缓存仍需另行识别。
+- 当前树已使用本机血量和视觉暂停。决策层尚未检查底盘供电、碰撞和真实源数据年龄。血量时效依据本机接收时刻，电控重复转发旧缓存仍需另行识别。
 - 比赛/血量失效、比赛结束或视觉暂停仅通过Action请求取消自身目标，不写速度话题、不取消其他客户端所有目标；物理停车仍需验证Nav2与控制链路。
 - 普通 SIGINT/SIGTERM 退出会保持 ROS 上下文，先取消自身目标并最多等待 2 秒，再关闭 ROS；未收到终态不能当成停车确认，强制杀进程不保证取消送达。
 - ROS 回调、行为树 tick、Action 回调使用同一个 SingleThreadedExecutor，无跨线程访问 blackboard；Web HTTP 线程通过队列交给 ROS 线程发布。
@@ -352,3 +354,49 @@ ROS_DOMAIN_ID=173 /usr/bin/python3 src/decision/qyg_bt/test/web_contract_test.py
 ```
 
 未执行构建：AGENTS.md 禁止在未获用户明确许可前运行构建命令。本次 C++ 编译、行为树运行和真实 Nav2 导航/取消联调均未验证。
+
+## PVP：启动读取 CSV，视觉暂停后继续原点
+
+`tree/pvp.xml` 与默认比赛树独立：比赛状态有效且已开始、本机血量有效且存活后，优先处理视觉暂停，否则循环巡逻。不加入低血补给、供电检查或自动首杀结束；开始和结束跟随裁判服务器。
+
+`PatrolPoints` 是巡逻管理装饰节点，读取路线并输出当前 `goal / goal_configured / task`，内部仍是现有 `NavigateToGoal`，使用 `keep_running=false`。到点成功才执行 CSV 等待并切点；导航失败保持当前点并报告 `PATROL_NAV_FAILED`。它不创建额外 Action 客户端、不发布速度、不控制射击。
+
+配置文件为 `config/pvp.yaml`。`patrol_csv` 支持绝对路径，相对路径以 qyg_bt 安装 share 目录为基准。默认 `config/pvp_waypoints.csv` 只有表头，没有虚构坐标：未填写有效点时报告 `WAITING_PATROL_POINTS`，不发送占位目标。
+
+CSV 与 COD/waypoint_editor 列顺序兼容：
+
+```csv
+id,pose_x,pose_y,pose_z,rot_x,rot_y,rot_z,rot_w,command,wait_sec
+```
+
+每行一个位姿；位置单位 m，rot_x/y/z/w 是四元数，不是欧拉角或角度。非零四元数加载时归一化。`wait_sec` 是非负秒数，省略为 0；第九列 command 只保留格式兼容，不执行命令。接受 COD 导出的尾部空列和 UTF-8 BOM；坏行拒绝整条路线，不默默丢点。
+
+CSV 在节点启动时只读一次。修改 CSV 或 patrol_csv 后，重启决策加载；同一进程中的视觉暂停、新一局开始都不会重读文件。视觉暂停保留当前点、剩余到点等待时间和失败锁存，连续新鲜 false 满 1 秒且旧导航结束后恢复。有效比赛类型从非 RUNNING 进入 RUNNING（或启动后第一次有效 RUNNING）作为新一局，重新从第一个点开始并清除巡逻失败。复活、恢复供电或视觉恢复不被当作新一局。
+
+`expected_game_type` 必须与服务器真实类型一致，默认 4，与原比赛树保持一致；不会把所有类型都当作比赛已开始。
+
+新增 C++ 需要先构建。下面命令启动决策，不启动导航；使用前停止旧的 qyg_bt 节点和占用同端口的 Web 实例。
+
+使用 Web 模拟裁判和视觉输入进行联调
+
+```bash
+ros2 launch qyg_bt pvp.launch.py \
+  input_source:=web use_web:=true \
+  vision_topic:=/qyg/input/vision_target
+```
+
+仿真时在上述命令后增加 `use_sim_time:=true`；用真实自瞄时将 vision_topic 设为 `/armor_solver/cmd_gimbal`。
+
+真实裁判输入预留入口：
+
+```bash
+ros2 launch qyg_bt pvp.launch.py input_source:=referee use_web:=false
+```
+
+`input_source=referee` 为默认值，决策订阅 `/qyg/referee/game_status`、`/qyg/referee/robot_status`。这两条话题需要外部适配层发布，未接入时保持等待。`input_source=web` 使用 `/qyg/input/game_status`、`/qyg/input/robot_status`。选择只在启动时生效，视觉独立由 vision_topic 选择。
+
+在 referee 模式下设置 `use_web:=true` 可以只读查看决策反馈中的比赛和本机状态。Web 后端会拒绝模拟裁判发布。切换页面视图不会改变决策实际订阅的话题。
+
+Web 通过 `/qyg/decision/status` 显示当前任务、原因和 CSV 巡逻进度。巡逻诊断包括 `WAITING_PATROL_POINTS / PATROL_WAIT / PATROL_NAV_FAILED`。Action 取消与完成不等于实际底盘停稳，禁射仍由视觉、电控处理。
+
+验证：`test/test_pvp_launch.py` 在不启动 ROS 节点的情况下检查两套输入隔离、XML 接线和空点表默认。`test/test_patrol_points.cpp` 提供 CSV 解析、循环、暂停恢复、失败保持、新局重置及只加载一次的离线 GTest，用伪导航子节点，不向 Nav2 发目标；需先构建测试后才能运行。

@@ -1,0 +1,14 @@
+qyg_bt_node:
+  ros__parameters:
+    navigate_action: navigate_to_pose
+    decision_status_topic: /qyg/decision/status
+    # 与训练服务器实际发送的game_type一致；默认仍为RMUL 3V3。
+    expected_game_type: 4
+    game_timeout_sec: 3.0
+    robot_timeout_sec: 1.0
+    vision_timeout_sec: 0.2
+    vision_lost_delay_sec: 1.0
+    map_frame: map
+    # 相对路径以qyg_bt安装share目录为基准；也可填写实际CSV的绝对路径。
+    # 只在启动时读取，保存CSV后重启决策生效；空表或坏行保持等待。
+    patrol_csv: config/pvp_waypoints.csv

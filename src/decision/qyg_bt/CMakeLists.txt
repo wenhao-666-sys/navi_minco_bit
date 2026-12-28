@@ -21,6 +21,8 @@ add_executable(qyg_bt_node
   src/ros_interface.cpp
   src/action/navigate_to_goal.cpp
   src/action/pause_navigation_for_vision.cpp
+  src/decorator/patrol_points.cpp
+  src/utils/patrol_csv.cpp
   src/condition/game_ready.cpp
   src/condition/has_valid_target.cpp
   src/condition/needs_supply.cpp
@@ -37,4 +39,16 @@ install(TARGETS qyg_bt_node DESTINATION lib/${PROJECT_NAME})
 install(PROGRAMS scripts/decision_web.py DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY config launch tree web DESTINATION share/${PROJECT_NAME})
 install(FILES README.md DESTINATION share/${PROJECT_NAME})
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_patrol_points
+    test/test_patrol_points.cpp
+    src/decorator/patrol_points.cpp
+    src/utils/patrol_csv.cpp)
+  target_include_directories(test_patrol_points PRIVATE include)
+  ament_target_dependencies(test_patrol_points
+    ament_index_cpp behaviortree_cpp_v3 geometry_msgs rclcpp)
+endif()
+
 ament_package()

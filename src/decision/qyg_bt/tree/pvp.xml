@@ -1,0 +1,26 @@
+<root main_tree_to_execute="PvpMission">
+  <BehaviorTree ID="PvpMission">
+    <ReactiveSequence name="PVP比赛中循环巡逻与视觉暂停">
+      <GameReady name="比赛状态已收到且有效并已开赛"/>
+      <RobotHealthReady name="血量消息新鲜有效且本机存活"/>
+      <ReactiveFallback name="视觉暂停优先_否则CSV巡逻">
+        <ReactiveSequence name="发现目标暂停导航">
+          <Fallback name="有效目标或继续保持暂停">
+            <HasValidTarget name="发现新鲜有效目标" timeout_sec="{vision_timeout_sec}"/>
+            <VisionPauseRequired name="保持暂停或处理视觉断流" timeout_sec="{vision_timeout_sec}"/>
+          </Fallback>
+          <PauseNavigationForVision name="取消导航_连续无目标1秒后释放"
+                                    timeout_sec="{vision_timeout_sec}"
+                                    lost_delay_sec="{vision_lost_delay_sec}"/>
+        </ReactiveSequence>
+        <PatrolPoints name="启动读取CSV_到点等待_循环切换"
+                      goal="{patrol_goal}" goal_configured="{patrol_goal_configured}"
+                      task="{patrol_task}">
+          <NavigateToGoal name="导航到当前巡逻点"
+                          goal="{patrol_goal}" goal_configured="{patrol_goal_configured}"
+                          task="{patrol_task}" keep_running="false"/>
+        </PatrolPoints>
+      </ReactiveFallback>
+    </ReactiveSequence>
+  </BehaviorTree>
+</root>

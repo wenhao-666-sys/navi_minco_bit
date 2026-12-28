@@ -4,6 +4,7 @@
 
 #include "qyg_bt/action/navigate_to_goal.hpp"
 #include "qyg_bt/action/pause_navigation_for_vision.hpp"
+#include "qyg_bt/decorator/patrol_points.hpp"
 #include "qyg_bt/condition/game_ready.hpp"
 #include "qyg_bt/condition/has_valid_target.hpp"
 #include "qyg_bt/condition/needs_supply.hpp"
@@ -36,6 +37,10 @@ BTManager::BTManager(const BT::Blackboard::Ptr & blackboard,
       return std::make_unique<NavigateToGoal>(name, config, interface);
     };
   factory_.registerBuilder<NavigateToGoal>("NavigateToGoal", navigation_builder);
+  factory_.registerBuilder<PatrolPoints>("PatrolPoints",
+    [interface](const std::string & name, const BT::NodeConfiguration & config) {
+      return std::make_unique<PatrolPoints>(name, config, interface);
+    });
   // 兼容旧 XML 的 NavigateCenter 名称，仍复用同一份动作实现。
   auto center_ports = NavigateToGoal::providedPorts();
   center_ports.at("goal").setDefaultValue("{center_goal}");

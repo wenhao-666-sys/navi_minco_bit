@@ -24,5 +24,7 @@ def generate_launch_description():
                              LaunchConfiguration('use_sim_time'), value_type=bool)}]),
         Node(package='qyg_bt', executable='decision_web.py', name='qyg_test_web',
              output='screen', condition=IfCondition(LaunchConfiguration('use_web')),
-             arguments=['--port', LaunchConfiguration('web_port')]),
+             arguments=['--port', LaunchConfiguration('web_port'),
+                        '--input-source', 'web', '--profile', 'center',
+                        '--vision-topic', LaunchConfiguration('vision_topic')]),
     ])
