@@ -18,6 +18,9 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('params_file', default_value=PathJoinSubstitution(
             [FindPackageShare('qyg_bt'), 'config', 'pvp.yaml'])),
+        DeclareLaunchArgument('tree_xml', default_value=PathJoinSubstitution(
+            [FindPackageShare('qyg_bt'), 'tree', 'pvp.xml']),
+            description='行为树 XML 路径（未指定时默认加载内置 pvp.xml；文件不存在将报错，不静默回退）'),
         DeclareLaunchArgument('input_source', default_value='referee', choices=['referee', 'web'],
                              description='referee话题预留给后续串口适配；web复用已有模拟输入'),
         DeclareLaunchArgument('use_sim_time', default_value='false'),
@@ -26,7 +29,7 @@ def generate_launch_description():
         DeclareLaunchArgument('vision_topic', default_value='/armor_solver/cmd_gimbal'),
         Node(package='qyg_bt', executable='qyg_bt_node', name='qyg_bt_node', output='screen',
              parameters=[LaunchConfiguration('params_file'), {
-                 'tree_xml': PathJoinSubstitution([FindPackageShare('qyg_bt'), 'tree', 'pvp.xml']),
+                 'tree_xml': ParameterValue(LaunchConfiguration('tree_xml'), value_type=str),
                  'game_status_topic': ParameterValue(game_topic, value_type=str),
                  'input_source': ParameterValue(source, value_type=str),
                  'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool),

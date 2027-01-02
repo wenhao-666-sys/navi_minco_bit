@@ -4,3 +4,6 @@
 !test/test_patrol_points.cpp
 !test/test_pvp_launch.py
 !test/test_web_modes.py
+!test/test_bt_studio.py
+!test/test_bt_studio_round2.py
+!test/test_bt_registry_and_verifier.cpp

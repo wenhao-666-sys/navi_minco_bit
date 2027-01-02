@@ -5,8 +5,13 @@ const phases = ['未开始','准备阶段','十五秒自检','五秒倒计时','
 const hints = {game_type:'4 = RMUL 3V3；5 = 步兵对抗',game_progress:'0 未开始 / 1 准备 / 2 自检 / 3 倒计时 / 4 比赛中 / 5 结算',stage_remain_time:'当前阶段剩余时间，单位秒',sync_time_stamp:'官方 NTP 同步 UNIX 时间；测试未提供时保留 0',current_hp:'当前血量',maximum_hp:'血量上限',shooter_barrel_cooling_value:'每秒热量冷却值',shooter_barrel_heat_limit:'热量上限，不是当前热量',chassis_power_limit:'底盘功率上限',bullet_speed_limit:'射击初速度上限',shooter_17mm_barrel_heat:'17mm 当前热量',shooter_42mm_barrel_heat:'42mm 当前热量',buffer_energy:'缓冲能量，J',projectile_allowance_17mm:'允许发弹量，不是弹仓实际余弹',damage_difference:'有符号：己方总伤害减对方总伤害',angle:'测速模块朝向，度，正北为 0',initial_speed:'实际发射初速度，m/s',launching_frequency:'射频，Hz',hit_position_x:'装甲检测面局部坐标，mm',hit_position_y:'装甲检测面局部坐标，mm',cooling_buff:'额外冷却直接值，不是百分比'};
 Object.assign(tasks, {WAITING_PATROL_POINTS:'等待有效巡逻点',PATROL_WAIT:'已到巡逻点，等待中',PATROL_NAV_FAILED:'巡逻导航失败，保持当前点'});
 
+const SKIP_PORTAL_KEY = 'qyg_studio_skip_portal_v1';
+const THEME_KEY = 'qyg_studio_theme_v1';
+const STUDIO_DRAFTS_KEY = 'qyg_bt_studio_drafts_v1';
+
 let schema = {}, token = '', state = null, settings = {}, renderedMessage = null;
-let currentView = 'test', manualView = false;
+// 仅三个一级工作空间：design（设计）| configure（配置）| debug（调试）
+let currentView = 'design';
 let portalController = null;
 
 const mode = () => state?.mode || {...settings,referee_publish:false,vision_publish:false};
@@ -14,72 +19,81 @@ const seconds = value => Number.isFinite(value)?value.toFixed(1)+' s':'—';
 const fixed = (value, digits=2) => Number.isFinite(Number(value))?Number(value).toFixed(digits):String(value);
 function sourceAge(data,key){const f=data.feedback;return f&&Number.isFinite(f[key])&&Number.isFinite(data.feedback_age_sec)?f[key]+data.feedback_age_sec:null;}
 
-function defaultViewFor(m, pvp){
-  if(m.input_source==='referee')return 'referee';
-  return pvp?'pvp':'test';
+function normalizeWorkspace(view){
+  if(view==='design'||view==='editor')return 'design';
+  if(view==='configure'||view==='params'||view==='csv')return 'configure';
+  if(view==='debug'||view==='pvp'||view==='test'||view==='referee')return 'debug';
+  return 'design';
+}
+
+function applyThemePreference(pref){
+  const root=document.documentElement;
+  if(pref==='light'||pref==='dark'){
+    root.setAttribute('data-theme',pref);
+    try{localStorage.setItem(THEME_KEY,pref);}catch(_){}
+  }else{
+    root.removeAttribute('data-theme');
+    try{localStorage.removeItem(THEME_KEY);}catch(_){}
+  }
+  const btn=$('themeToggle');
+  if(btn){
+    const label=pref==='dark'?'当前深色主题（点击切浅色）':pref==='light'?'当前浅色主题（点击跟随系统）':'跟随系统主题（点击切深色）';
+    btn.title=label;
+    btn.setAttribute('aria-label',label);
+  }
+}
+
+function cycleTheme(){
+  const cur=document.documentElement.getAttribute('data-theme')||'system';
+  if(cur==='system')applyThemePreference('dark');
+  else if(cur==='dark')applyThemePreference('light');
+  else applyThemePreference('system');
 }
 
 function applyViewLayout(pvp, m){
   const real=m.input_source==='referee';
-  if(!manualView)currentView=defaultViewFor(m, pvp);
   document.body.dataset.view=currentView;
+  document.body.classList.toggle('referee-locked',real);
 
   document.querySelectorAll('[data-view-btn]').forEach(btn=>{
     const active=btn.dataset.viewBtn===currentView;
     btn.classList.toggle('active',active);
     btn.setAttribute('aria-selected',active?'true':'false');
   });
-  document.querySelectorAll('[data-entry-view]').forEach(btn=>{
-    btn.classList.toggle('active',btn.dataset.entryView===currentView);
-  });
 
-  // Panel visibility rules per mode
-  const showPatrol=currentView==='pvp'||pvp;
-  const showQuick=currentView==='test'||(currentView==='pvp'&&!real);
-  const showVision=currentView!=='referee'||m.vision_publish;
+  const isDebug=currentView==='debug';
+  if($('btStudioRoot'))$('btStudioRoot').hidden=isDebug;
+  if($('debugWorkspace'))$('debugWorkspace').hidden=!isDebug;
+  if($('patrolPanel'))$('patrolPanel').hidden=!pvp;
+  if($('quickPanel'))$('quickPanel').hidden=real;
+  if($('quickHpPanel'))$('quickHpPanel').hidden=real;
+  if($('vision'))$('vision').hidden=real&&!m.vision_publish;
 
-  $('patrolPanel').hidden=!showPatrol;
-  $('quickPanel').hidden=!showQuick;
-  $('vision').hidden=!showVision;
-
-  // Dynamic heading for referee/inputs card
-  $('inputsHeading').textContent=currentView==='referee'||real?'真实裁判观测字段':'裁判输入消息';
-
-  // Sync sidebar visible links & clean sequential numbering
-  $('patrolNav').hidden=!showPatrol;
-  $('quickNav').hidden=!showQuick;
-  $('visionNavLink').hidden=!showVision;
-  let idx=1;
-  for(const link of document.querySelectorAll('.sidebar .nav')){
-    if(link.hidden)continue;
-    const badge=link.querySelector('.nav-idx');
-    if(badge)badge.textContent=String(idx++).padStart(2,'0');
+  const moreRef=$('moreRefereeDetails');
+  if(moreRef&&real&&!moreRef.dataset.userToggled){
+    moreRef.open=true;
   }
-
-  // Contextual guard notice if user manually views a mode that differs from backend launch source
-  const guard=$('viewGuardNotice');
-  if(currentView==='test'&&real){
-    guard.hidden=false;
-    guard.textContent='当前后端以「真实裁判只读模式」启动：已切到决策测验布局供查看，但所有模拟裁判发布仍由后端硬锁拦截。';
-  }else if(currentView==='pvp'&&!pvp){
-    guard.hidden=false;
-    guard.textContent='当前工作台处于 PVP 巡逻视图，但决策反馈未检测到 pvp.xml 巡逻树；启动 pvp.launch.py 后将显示实时 CSV 航点进度。';
-  }else if(currentView==='referee'&&!real){
-    guard.hidden=false;
-    guard.textContent='当前为「真实裁判观测」精简大屏视图（已隐藏模拟按钮）；后端实际运行在模拟输入模式，切回「决策测验」可继续注入测试数据。';
-  }else{
-    guard.hidden=true;
-  }
+  if($('inputsHeading'))$('inputsHeading').textContent=real?'真实裁判只读观测（GameStatus / RobotStatus）':'更多裁判数据（全部 14 类消息）';
 }
 
-function setView(view){
-  if(!['pvp','test','referee'].includes(view))return;
-  currentView=view;
-  manualView=true;
-  document.querySelectorAll('[data-entry-view]').forEach(btn=>{
-    btn.classList.toggle('active',btn.dataset.entryView===currentView);
-  });
-  if(state)display(state);
+function setView(view, options){
+  const opts=options||{};
+  const next=normalizeWorkspace(view);
+  currentView=next;
+  if(next==='design'){
+    window.QygBtStudio?.openSubTab?.('canvas');
+  }else if(next==='configure'){
+    const sub=opts.configSection||(view==='csv'?'csv':(view==='params'?'params':'configure'));
+    window.QygBtStudio?.openSubTab?.(sub);
+  }
+  if(state){
+    display(state);
+  }else{
+    applyViewLayout(false, mode());
+  }
+  if(next!=='debug'&&window.QygBtStudio?.onActivated){
+    window.QygBtStudio.onActivated();
+  }
 }
 
 function taskTone(taskCode, fresh){
@@ -117,6 +131,7 @@ function updateFlow(f, fresh, pvp){
 
 function updatePatrolStepper(patrol, taskCode, visionPaused){
   const el=$('patrolStepper');
+  if(!el)return;
   if(!patrol||!patrol.count||patrol.count<=0){el.hidden=true;el.replaceChildren();return;}
   el.hidden=false;
   const maxShow=Math.min(patrol.count,16);
@@ -126,7 +141,7 @@ function updatePatrolStepper(patrol, taskCode, visionPaused){
     let cls='wp-chip', suffix='';
     if(i===patrol.current_point){
       if(taskCode==='PATROL_NAV_FAILED'){cls+=' failed';suffix=' · 失败';}
-      else if(patrol.waiting){cls+=' waiting';suffix=visionPaused?' · 暂停等待':' · 等待中';}
+      else if(patrol.waiting){cls+=' waiting';suffix=visionPaused?' · 暂停':' · 等待';}
       else {cls+=' current';suffix=visionPaused?' · 视觉暂停':' · 当前';}
     }
     chip.className=cls;
@@ -139,20 +154,46 @@ function updatePatrolStepper(patrol, taskCode, visionPaused){
   el.replaceChildren(frag);
 }
 
+function updateGlobalPublishingIndicator(data, connected){
+  const pill=$('globalPublishingBanner');
+  if(!pill)return;
+  if(!connected||!data){pill.hidden=true;return;}
+  const active=[];
+  for(const [name,g] of Object.entries(data.groups||{})){
+    if(g&&g.enabled)active.push(`${name}(${g.rate_hz}Hz)`);
+  }
+  if(data.vision&&data.vision.enabled){
+    active.push(`视觉(${data.vision.reference_valid?'true':'false'})`);
+  }
+  if(active.length===0){
+    pill.hidden=true;
+    return;
+  }
+  pill.hidden=false;
+  $('globalPublishingText').textContent=`周期发送中：${active.slice(0,2).join('、')}${active.length>2?` +${active.length-2}`:''}`;
+}
+
 function applyModeControls(connected=true){
   const m=mode(), canRef=connected&&m.referee_publish, canVision=connected&&m.vision_publish;
   const anyVisionEnabled=Boolean(state?.vision?.enabled);
   document.body.classList.toggle('readonly-inputs',!canRef);
-  for(const id of ['prepare','start','finish','sendOnce','stopOne'])$(id).disabled=!canRef;
-  $('sendLoop').disabled=!canRef||schema[selected()]?.default_rate===0;
-  $('rate').disabled=!canRef;$('countdown').disabled=!canRef||selected()!=='GameStatus';
-  $('stopAll').disabled=!connected||(!canRef&&!canVision&&!anyVisionEnabled);
+  for(const id of ['prepare','start','finish','sendOnce','stopOne','quickHpApply','quickHpInput']){
+    if($(id))$(id).disabled=!canRef;
+  }
+  document.querySelectorAll('[data-quick-hp]').forEach(btn=>{btn.disabled=!canRef;});
+  if($('sendLoop'))$('sendLoop').disabled=!canRef||schema[selected()]?.default_rate===0;
+  if($('rate'))$('rate').disabled=!canRef;
+  if($('countdown'))$('countdown').disabled=!canRef||selected()!=='GameStatus';
+  const stopDisabled=!connected||(!canRef&&!canVision&&!anyVisionEnabled);
+  if($('stopAll'))$('stopAll').disabled=stopDisabled;
+  if($('globalStopAll'))$('globalStopAll').disabled=stopDisabled;
   for(const input of document.querySelectorAll('#fields input, #helpers input, #helpers select'))input.disabled=!canRef;
-  $('visionValid').disabled=!canVision;$('visionInvalid').disabled=!canVision;
-  $('visionStop').disabled=!connected||(!canVision&&!anyVisionEnabled);
+  if($('visionValid'))$('visionValid').disabled=!canVision;
+  if($('visionInvalid'))$('visionInvalid').disabled=!canVision;
+  if($('visionStop'))$('visionStop').disabled=!connected||(!canVision&&!anyVisionEnabled);
 }
-function notice(text, error=false){$('notice').textContent=text;$('notice').className='notice'+(error?' error':'');}
-function selected(){return $('messageType').value;}
+function notice(text, error=false){if(!$('notice'))return;$('notice').textContent=text;$('notice').className='notice compact-notice'+(error?' error':'');}
+function selected(){return $('messageType')?.value||'';}
 function inputValue(name){const el=$('field-'+name);if(el.type==='checkbox')return el.checked;return el.value;}
 function values(){return Object.fromEntries(Object.keys(schema[selected()].fields).map(name=>[name,inputValue(name)]));}
 function setField(name,value){const el=$('field-'+name);if(!el)return;if(el.type==='checkbox'){el.checked=Boolean(value);el.indeterminate=value===null;}else el.value=value===null?'':String(value);}
@@ -166,7 +207,8 @@ function syncFieldsInPlace(){
 }
 
 function renderFields(){
-  const name=selected(), spec=schema[name], group=state.groups[name];
+  const name=selected(), spec=schema[name], group=state?.groups?.[name];
+  if(!spec||!group)return;
   renderedMessage=name;
   $('fields').replaceChildren();$('helpers').replaceChildren();
   $('messageInfo').textContent=spec.command+' · qyg_interfaces/msg/'+name+'\n'+spec.topic;
@@ -213,61 +255,79 @@ async function request(body){
 async function publish(operation){
   const body={operation,message:selected()};
   if(operation!=='stop')Object.assign(body,{values:values(),rate_hz:Number($('rate').value),countdown:$('countdown').checked});
-  await request(body);notice('ROS 后端已执行操作，请同时查看决策实际反馈。');await refresh();
+  await request(body);notice('ROS 后端已执行操作，请查看左侧决策实际反馈。');await refresh();
 }
 async function quick(phase){
   const gameType=state.feedback?.expected_game_type||state.groups.GameStatus.values.game_type||4;
   const data={...state.groups.GameStatus.values,game_type:gameType,game_progress:phase,stage_remain_time:phase===1?180:phase===4?300:0};
   await request({operation:'start',message:'GameStatus',values:data,rate_hz:1,countdown:phase===4});
   $('messageType').value='GameStatus';await refresh();renderFields();
-  notice('已周期发送 '+phases[phase]+' 状态。界面只注入输入，任务由行为树选择。');
+  notice('已周期发送 '+phases[phase]+' 状态（1 Hz）。');
 }
-async function vision(state){
-  await request({operation:'vision',state});await refresh();
-  notice(state==='stop'?'已停止视觉测试发送；这与持续发送 false 不同。':'已周期发送目标参考'+(state==='valid'?'有效':'无效')+'，请确认决策使用测试话题。');
+async function quickHp(hpVal){
+  const hp=Math.max(0,Math.min(600,Math.round(Number(hpVal))));
+  if(!Number.isFinite(hp))throw Error('请输入有效血量数值');
+  const base=state?.groups?.RobotStatus?.values||{};
+  const maxHp=Math.max(hp, Number(base.maximum_hp)||400);
+  const data={...base,current_hp:hp,maximum_hp:maxHp};
+  const rateHz=schema.RobotStatus.default_rate;
+  await request({operation:'start',message:'RobotStatus',values:data,rate_hz:rateHz,countdown:false});
+  if($('quickHpInput'))$('quickHpInput').value=String(hp);
+  await refresh();
+  notice(`已周期发送模拟血量 ${hp}/${maxHp}（${rateHz} Hz）。`);
+}
+async function vision(vState){
+  await request({operation:'vision',state:vState});await refresh();
+  notice(vState==='stop'?'已停止视觉测试发送（模拟断流）。':'已以 20 Hz 发送视觉目标参考 '+(vState==='valid'?'true':'false')+'。');
 }
 
 function display(data){
-  $('connection').textContent=data.ros_ok?'本地 ROS 后端在线':'ROS 后端离线';
-  $('connection').className='badge '+(data.ros_ok?'online':'offline');
-  if($('livePill'))$('livePill').classList.toggle('offline',!data.ros_ok);
-  if($('entryConnection')){$('entryConnection').textContent=$('connection').textContent;$('entryConnection').className=$('connection').className;}
-  $('sidebarDot').className='dot'+(data.ros_ok?'':' offline');
-  $('sidebarStatus').textContent=data.ros_ok?'已连接 ROS 2':'ROS 2 离线';
+  const connText=data.ros_ok?'ROS 在线':'ROS 离线';
+  $('connection').textContent=connText;
+  $('connection').className='badge compact-badge '+(data.ros_ok?'online':'offline');
+  if($('entryConnection')){$('entryConnection').textContent=data.ros_ok?'本地 ROS 后端在线':'ROS 后端离线';$('entryConnection').className='badge '+(data.ros_ok?'online':'offline');}
 
   const f=data.feedback, fresh=f&&data.feedback_age_sec<=2;
   const m=mode(), real=m.input_source==='referee';
-  const pvp=f?.tree_xml?f.tree_xml.split('/').pop()==='pvp.xml':Boolean(f?.patrol)||m.profile==='pvp';
+  // 按实际巡逻能力（has_patrol / patrol 字段）识别任务类型，不再依赖文件名必须叫 pvp.xml。
+  const hasPatrol=f?(typeof f.has_patrol==='boolean'?f.has_patrol:Boolean(f.patrol)):m.profile==='pvp';
+  const runningTreeFile=f?.tree_xml?f.tree_xml.split('/').pop():'';
+  const isCustomTree=Boolean(runningTreeFile&&runningTreeFile!=='center.xml'&&runningTreeFile!=='pvp.xml');
+  const pvp=hasPatrol;
   applyViewLayout(pvp, m);
+  updateGlobalPublishingIndicator(data, true);
 
-  $('missionNav').textContent=pvp?'PVP 巡逻':'中心点任务';
-  $('missionMode').textContent=pvp?'PVP · CSV 循环巡逻':'中心点 · 低血补给';
+  if($('sourcePill')){
+    $('sourcePill').textContent=real?'真实裁判 · 只读':'Web 模拟输入';
+    $('sourcePill').className='topbar-pill '+(real?'real-ref':'sim-ref');
+  }
+
+  $('missionMode').textContent=isCustomTree
+    ?(pvp?`自定义巡逻 · ${runningTreeFile}`:`自定义决策 · ${runningTreeFile}`)
+    :(pvp?'PVP · CSV 循环巡逻':'中心点 · 低血补给');
   if($('entryModeBadge'))$('entryModeBadge').textContent=$('missionMode').textContent;
-  $('missionSummary').textContent=currentView==='referee'
-    ?'赛场只读监控：实时追踪裁判状态、血量、视觉参考、决策任务与导航执行。'
-    :(pvp?'比赛开始 → CSV 循环巡逻；视觉有效时暂停，确认丢失后继续原巡逻点。':'比赛开始 → 中心点或低血补给；视觉暂停中心任务，补给优先。');
-  $('refereeMode').textContent=real?'真实裁判 · 只读观测':'Web 模拟裁判 · 输入调试';
+  $('refereeMode').textContent=real?'真实裁判 · 只读':'Web 模拟裁判';
   $('refereeMode').className='badge '+(real?'':'online');
-  $('visionMode').textContent=m.vision_publish?'视觉 · Web 测试可用':'视觉 · 自瞄输入 / 测试锁定';
+  $('visionMode').textContent=m.vision_publish?'视觉 · Web 测试':'视觉 · 自瞄锁定';
   $('visionMode').className='badge '+(m.vision_publish?'online':'');
-  $('modeLockHint').textContent=real?'真实裁判只读保护已启用':'调试输入通道已开启';
-  $('modeNote').textContent=`启动配置：裁判 ${m.input_source||'未知'}；视觉 ${m.vision_topic||'未知'}。${real?'真实字段来自决策反馈，目前显示比赛状态和本机状态。':'模拟发布只修改决策输入，不改变裁判系统真实血量。'}`;
+  $('modeLockHint').textContent=real?'真实裁判只读保护（后端硬锁）':'Web 模拟调试通道';
+  $('modeNote').textContent=`启动源：裁判=${m.input_source||'未知'} · 视觉=${m.vision_topic||'未知'}`;
 
   const mismatch=[];
   if(m.source_mismatch)mismatch.push('页面裁判来源与决策反馈不一致，模拟发布已锁定。');
   if(m.vision_mismatch)mismatch.push('页面视觉话题与决策实际订阅不一致，视觉测试已锁定。');
   $('sourceMismatch').hidden=!mismatch.length;$('sourceMismatch').textContent=mismatch.join(' ');
 
-  $('feedbackAge').textContent=f?(data.feedback_age_sec.toFixed(1)+' 秒前'+(fresh?'':' · 已过期')):'尚未收到';
+  $('feedbackAge').textContent=f?(data.feedback_age_sec.toFixed(1)+'s 前'+(fresh?'':' · 过期')):'尚未收到';
   let task=f?(tasks[f.task]||f.task):'等待决策节点';
   if(f?.patrol&&f.task==='NAVIGATING')task=`前往巡逻点 ${f.patrol.current_point} / ${f.patrol.count}`;
   $('task').textContent=task+(f&&!fresh?'（反馈过期）':'');
-  $('reason').textContent=f?f.reason:'尚未收到 /qyg/decision/status，页面不会自行模拟决策结果。';
+  $('reason').textContent=f?f.reason:'尚未收到 /qyg/decision/status，页面不会伪造决策状态。';
   $('missionCard').dataset.state=taskTone(f?.task, fresh);
   updateFlow(f, fresh, pvp);
 
   const game=f&&f.game_status;
-  $('receivedPhase').textContent=game?(phases[game.game_progress]||String(game.game_progress)):'—';
+  $('receivedPhase').textContent='阶段：'+(game?(phases[game.game_progress]||String(game.game_progress)):'—');
   $('receivedTime').textContent=game?game.stage_remain_time+' s':'—';
   $('inputAge').textContent=seconds(sourceAge(data,'game_age_sec'));
 
@@ -280,53 +340,49 @@ function display(data){
 
   const robotAgeVal=sourceAge(data,'robot_age_sec');
   $('robotAge').textContent=seconds(robotAgeVal);
-  $('robotFreshHint').textContent=f?.robot_received?(robotAgeVal!==null&&robotAgeVal<=(f.robot_timeout_sec||1.0)&&fresh?'数据新鲜 · 正常监控':'血量数据已过期'):'等待 RobotStatus';
+  $('robotFreshHint').textContent=f?.robot_received?(robotAgeVal!==null&&robotAgeVal<=(f.robot_timeout_sec||1.0)&&fresh?'数据新鲜':'血量已过期'):'等待 RobotStatus';
 
-  // Feedback is slower than the visual stream; do not infer a live visual timeout
-  // by adding feedback transport age to the sampled 250 Hz input age.
   const visionAge=f?.vision_age_sec;
   $('observedVision').textContent=f?.vision_received?(f.vision_valid?'有效目标':'参考无效'):'尚未收到';
-  $('visionSubHint').textContent=f?.vision_received?`观测年龄 ${seconds(visionAge)}${!fresh?' · 反馈已过期':visionAge>(f.vision_timeout_sec||0.2)?' · 观测时已超时':''}`:'未接入或未发帧';
+  $('visionSubHint').textContent=f?.vision_received?`年龄 ${seconds(visionAge)}${!fresh?' · 反馈过期':visionAge>(f.vision_timeout_sec||0.2)?' · 观测超时':''}`:'未接入';
 
   const hasGoal=Boolean(f&&f.goal_configured&&f.goal);
-  $('goalBox').className='goal-placeholder'+(hasGoal?' configured':'');
+  $('goalBox').className='goal-compact'+(hasGoal?' configured':'');
   const sym=$('targetSymbol');
-  if(f?.goal_reached){sym.textContent='✓';sym.className='target-symbol reached';}
-  else if(f?.navigation_state==='RUNNING'||f?.navigation_state==='SENDING'){sym.textContent='◎';sym.className='target-symbol running';}
-  else {sym.textContent='＋';sym.className='target-symbol';}
+  if(f?.goal_reached){sym.textContent='✓';sym.className='target-symbol compact reached';}
+  else if(f?.navigation_state==='RUNNING'||f?.navigation_state==='SENDING'){sym.textContent='◎';sym.className='target-symbol compact running';}
+  else {sym.textContent='＋';sym.className='target-symbol compact';}
   $('goal').textContent=f?(hasGoal?`(${fixed(f.goal.x)}, ${fixed(f.goal.y)}) · ${fixed(f.goal.yaw_deg,1)}° · ${f.goal.frame_id}`:'导航目标尚未配置'):'等待决策反馈';
   $('goal').title=hasGoal?`x=${f.goal.x}, y=${f.goal.y}, yaw=${f.goal.yaw_deg}°`:'';
-  $('goalNote').textContent=hasGoal?'目标来自行为树黑板；执行状态与剩余距离见下方。':'导航目标尚未就绪，不会自动向默认原点下发目标。';
+  $('goalNote').textContent=hasGoal?'目标来自行为树黑板。':'目标未配置时保持等待，不发送默认原点。';
   $('action').textContent=f?f.action_name:'navigate_to_pose';
-  $('navReady').textContent=f?(f.nav_server_ready?'已就绪':'尚未就绪'):'未知';
+  $('navReady').textContent=f?(f.nav_server_ready?'就绪':'未就绪'):'未知';
   $('navState').textContent=f?f.navigation_state:'—';
   $('distance').textContent=f&&Number.isFinite(f.distance_remaining)?f.distance_remaining.toFixed(2)+' m':'—';
 
   const group=data.groups[selected()];
   if(group){
-    $('publishState').textContent=real?(group.observed?`只读 · ${seconds(group.source_age_sec)} · ${group.source_fresh?'新鲜':'观测已过期'}`:'只读 · 尚未收到决策输入'):(group.enabled?'周期发送中 · '+group.rate_hz+' Hz':'周期未启用')+(group.last_sent_age_sec===null?'':' · 上次发送 '+group.last_sent_age_sec.toFixed(1)+' s 前');
+    $('publishState').textContent=real?(group.observed?`只读 · ${seconds(group.source_age_sec)}`:'只读 · 未收到'):(group.enabled?'发送中 · '+group.rate_hz+' Hz':'未发送')+(group.last_sent_age_sec===null?'':' · '+group.last_sent_age_sec.toFixed(1)+'s 前');
     $('publishState').className='badge '+((real?group.source_fresh:group.enabled)?'online':'');
   }
-  $('quickNote').textContent=real?'请在裁判服务器控制真实比赛开始、结束；这里不能修改真实比赛。':'每秒发布 1 次模拟 GameStatus，其他输入不自动启动。';
-  $('inputDescription').textContent=real?'只读显示决策收到的 GameStatus 与 RobotStatus；未收到时留空，过期数据保留标记。':'14 类模拟消息可编辑发布；请持续提供比赛状态和血量。';
-  $('inputSafetyNote').textContent=real?'数据年龄来自决策接收时刻；页面断开不会停止电控转发。':'页面失联超过 3 秒会停止测试发布；停止输入后决策按自己的超时规则处理。';
-  $('stopOne').textContent='停止本组测试发布';
+  $('quickNote').textContent=real?'真实裁判只读':'GameStatus · 1 Hz';
+  $('inputDescription').textContent=real?'只读观测 GameStatus / RobotStatus':'展开编辑全部 14 类裁判消息';
+  $('inputSafetyNote').textContent=real?'数据年龄来自决策接收时刻。':'页面失联超过 3 秒自动停止测试发布。';
   $('loadValues').textContent=real?'刷新观测字段':'载入后端当前字段值';
-  $('inputNav').textContent=real?'裁判输入观测':'裁判数据注入';
-  $('visionNote').textContent=m.vision_publish?'本次决策选择 Web 视觉测试。true 暂停，连续新鲜 false 满 1 秒恢复，停止发送模拟断流；发布状态不代表底盘停稳。':`本次视觉输入：${f?.vision_topic||m.vision_topic||'未知'}。Web 不向真实自瞄话题发送控制数据。`;
+  $('visionNote').textContent=m.vision_publish?'20 Hz 模拟 /qyg/input/vision_target；失联 3 秒自动停止。':`当前视觉源：${f?.vision_topic||m.vision_topic||'未知'}（测试已锁定）。`;
 
   const patrol=f?.patrol;
-  $('patrolLoad').textContent=patrol?(patrol.loaded?'路线已加载':'等待有效点表'):'等待新版决策反馈';
+  $('patrolLoad').textContent=patrol?(patrol.loaded?'已加载':'等待有效点表'):'等待反馈';
   $('patrolLoad').className='badge '+(patrol?.loaded?'online':(patrol?.load_error?'warn':''));
-  $('patrolPoint').textContent=patrol?.current_point?`${patrol.current_point} / ${patrol.count}`:'—';
+  $('patrolPoint').textContent=patrol?.current_point?`${patrol.current_point}/${patrol.count}`:'—';
   $('patrolCount').textContent=patrol?String(patrol.count):'—';
-  $('patrolWait').textContent=patrol?seconds(patrol.wait_remaining_sec)+(patrol.waiting&&f.vision_pause_active?' · 暂停中':''):'—';
+  $('patrolWait').textContent=patrol?seconds(patrol.wait_remaining_sec)+(patrol.waiting&&f.vision_pause_active?' · 暂停':''):'—';
   $('patrolCsv').textContent=patrol?.csv_path||'等待决策报告 CSV 路径';
-  $('patrolNote').textContent=patrol?.load_error||'视觉暂停保留当前点及剩余等待时间；导航失败不会自动跳点。';
+  $('patrolNote').textContent=patrol?.load_error||'视觉暂停保留当前点；导航失败不自动跳点。';
   updatePatrolStepper(patrol, f?.task, Boolean(f?.vision_pause_active));
 
   const v=data.vision;
-  $('visionState').textContent=v?(v.enabled?`发送中 · ${v.rate_hz} Hz · reference_valid=${v.reference_valid}`:'周期未启用')+(v.last_sent_age_sec===null?'':` · 上次发送 ${v.last_sent_age_sec.toFixed(1)} s 前`):'等待视觉测试状态';
+  $('visionState').textContent=v?(v.enabled?`发送中 · ${v.reference_valid}`:'未发送'):'等待状态';
   $('visionState').className='badge '+(v&&v.enabled?'online':'');
 
   $('eventList').replaceChildren();
@@ -339,6 +395,7 @@ function display(data){
   }
   if(!data.events.length){const li=document.createElement('li');li.textContent='等待第一条发送或决策记录…';$('eventList').append(li);}
   applyModeControls();
+  window.QygBtStudio?.onWorkbenchState?.(data, true);
 }
 
 async function refresh(){
@@ -350,6 +407,35 @@ async function refresh(){
 }
 function handle(fn){return()=>Promise.resolve().then(fn).catch(error=>notice(error.message,true));}
 
+function populateEntryRecentProjects(closeFn){
+  const wrap=$('entryRecentWrap'), listEl=$('entryRecentList');
+  if(!wrap||!listEl)return;
+  let drafts=[];
+  try{
+    const raw=localStorage.getItem(STUDIO_DRAFTS_KEY);
+    if(raw){const p=JSON.parse(raw);if(Array.isArray(p))drafts=p.slice(0,3);}
+  }catch(_){}
+  if(!drafts.length){wrap.hidden=true;return;}
+  wrap.hidden=false;
+  listEl.replaceChildren();
+  for(const d of drafts){
+    const btn=document.createElement('button');
+    btn.type='button';
+    btn.className='entry-recent-item';
+    const title=document.createElement('strong');
+    title.textContent=d.draftName||d.projectName||'未命名草稿';
+    const meta=document.createElement('small');
+    meta.textContent=`${d.sourceLabel||'本地工程'}`;
+    btn.append(title,meta);
+    btn.addEventListener('click',()=>{
+      window.QygBtStudio?.openDraftById?.(d.id);
+      setView('design');
+      closeFn();
+    });
+    listEl.append(btn);
+  }
+}
+
 function initStarfield(){
   const overlay=$('entryOverlay'), canvas=$('starfieldCanvas');
   if(!overlay||!canvas)return null;
@@ -357,24 +443,28 @@ function initStarfield(){
   if(!ctx)return null;
 
   const reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const palette=['255,255,255','226,232,240','186,230,253','203,213,225'];
-  let width=0, height=0, dpr=1, stars=[], meteors=[], rafId=0, running=false, warp=0;
-  let pointer={x:0,y:0,tx:0,ty:0};
+  const darkQuery=window.matchMedia('(prefers-color-scheme: dark)');
+  const getPalette=()=>darkQuery.matches
+    ? ['255,255,255','235,235,245','10,132,255','142,142,147']
+    : ['0,122,255','60,60,67','142,142,147','10,132,255'];
+  let palette=getPalette();
+  let width=0, height=0, dpr=1, stars=[], rafId=0, running=false;
 
   function seedStars(){
-    const count=Math.min(220,Math.max(95,Math.floor((width*height)/7600)));
+    palette=getPalette();
+    const count=Math.min(110,Math.max(48,Math.floor((width*height)/15000)));
     stars=Array.from({length:count},()=>{
-      const depth=0.2+Math.random()*0.95;
+      const depth=0.3+Math.random()*0.75;
       return {
         x:Math.random()*width,
         y:Math.random()*height,
-        r:0.45+depth*1.15,
+        r:0.5+depth*1.05,
         depth,
-        alpha:0.22+Math.random()*0.72,
-        twinkle:0.006+Math.random()*0.018,
+        alpha:0.16+Math.random()*0.48,
+        twinkle:0.005+Math.random()*0.012,
         phase:Math.random()*Math.PI*2,
-        vx:(Math.random()-0.5)*0.05*depth,
-        vy:-(0.025+Math.random()*0.09)*depth,
+        vx:(Math.random()-0.5)*0.03*depth,
+        vy:-(0.015+Math.random()*0.05)*depth,
         rgb:palette[Math.floor(Math.random()*palette.length)]
       };
     });
@@ -388,113 +478,32 @@ function initStarfield(){
     canvas.height=Math.floor(height*dpr);
     ctx.setTransform(dpr,0,0,dpr,0,0);
     seedStars();
-    if(reducedMotion)drawFrame(0);
+    if(reducedMotion)drawFrame();
   }
 
-  function spawnMeteor(){
-    if(meteors.length>=2||Math.random()>0.012)return;
-    const speed=9+Math.random()*7;
-    meteors.push({
-      x:Math.random()*width*0.85+width*0.1,
-      y:Math.random()*height*0.35,
-      vx:-speed*0.85,
-      vy:speed*0.52,
-      len:75+Math.random()*85,
-      life:1
-    });
-  }
-
-  function drawFrame(now){
+  function drawFrame(){
     ctx.clearRect(0,0,width,height);
-    pointer.x+=(pointer.tx-pointer.x)*0.05;
-    pointer.y+=(pointer.ty-pointer.y)*0.05;
-    const cx=width*0.5, cy=height*0.5;
-    const fg=[];
-
     for(const s of stars){
       if(!reducedMotion){
         s.phase+=s.twinkle;
-        if(warp>0.01){
-          s.x+=(s.x-cx)*0.032*warp*s.depth;
-          s.y+=(s.y-cy)*0.032*warp*s.depth;
-        }else{
-          s.x+=s.vx;
-          s.y+=s.vy;
-        }
-        if(s.x<-10)s.x=width+10;
-        if(s.x>width+10)s.x=-10;
-        if(s.y<-10)s.y=height+10;
-        if(s.y>height+10)s.y=-10;
+        s.x+=s.vx; s.y+=s.vy;
+        if(s.x<-8)s.x=width+8;
+        if(s.x>width+8)s.x=-8;
+        if(s.y<-8)s.y=height+8;
+        if(s.y>height+8)s.y=-8;
       }
-      const px=s.x+pointer.x*18*s.depth;
-      const py=s.y+pointer.y*14*s.depth;
-      const a=Math.max(0.12,Math.min(1,s.alpha*(0.65+0.35*Math.sin(s.phase))));
-      if(s.depth>0.85)fg.push({x:px,y:py,a});
-
+      const a=Math.max(0.1,Math.min(0.9,s.alpha*(0.68+0.32*Math.sin(s.phase))));
       ctx.beginPath();
-      if(warp>0.05){
-        const dx=(px-cx)*0.05*warp*s.depth;
-        const dy=(py-cy)*0.05*warp*s.depth;
-        ctx.strokeStyle=`rgba(${s.rgb},${a.toFixed(3)})`;
-        ctx.lineWidth=s.r;
-        ctx.moveTo(px-dx,py-dy);
-        ctx.lineTo(px,py);
-        ctx.stroke();
-      }else{
-        ctx.fillStyle=`rgba(${s.rgb},${a.toFixed(3)})`;
-        ctx.arc(px,py,s.r,0,Math.PI*2);
-        ctx.fill();
-        if(s.r>1.45){
-          ctx.fillStyle=`rgba(${s.rgb},${(a*0.18).toFixed(3)})`;
-          ctx.beginPath();
-          ctx.arc(px,py,s.r*3.1,0,Math.PI*2);
-          ctx.fill();
-        }
-      }
+      ctx.fillStyle=`rgba(${s.rgb},${a.toFixed(3)})`;
+      ctx.arc(s.x,s.y,s.r,0,Math.PI*2);
+      ctx.fill();
     }
-
-    // Subtle monochrome orbital constellation filaments
-    ctx.lineWidth=0.6;
-    for(let i=0;i<fg.length;i++){
-      for(let j=i+1;j<fg.length;j++){
-        const dx=fg[i].x-fg[j].x, dy=fg[i].y-fg[j].y;
-        const dist2=dx*dx+dy*dy;
-        if(dist2<10500){
-          const alpha=(1-dist2/10500)*0.09;
-          ctx.strokeStyle=`rgba(226,232,240,${alpha.toFixed(3)})`;
-          ctx.beginPath();
-          ctx.moveTo(fg[i].x,fg[i].y);
-          ctx.lineTo(fg[j].x,fg[j].y);
-          ctx.stroke();
-        }
-      }
-    }
-
-    if(!reducedMotion){
-      spawnMeteor();
-      for(let i=meteors.length-1;i>=0;i--){
-        const m=meteors[i];
-        m.x+=m.vx;m.y+=m.vy;m.life-=0.024;
-        if(m.life<=0||m.x<-200||m.y>height+200){meteors.splice(i,1);continue;}
-        const grad=ctx.createLinearGradient(m.x,m.y,m.x-m.vx*(m.len/14),m.y-m.vy*(m.len/14));
-        grad.addColorStop(0,`rgba(255,255,255,${(m.life*0.88).toFixed(3)})`);
-        grad.addColorStop(0.45,`rgba(186,230,253,${(m.life*0.32).toFixed(3)})`);
-        grad.addColorStop(1,'rgba(186,230,253,0)');
-        ctx.strokeStyle=grad;
-        ctx.lineWidth=1.4;
-        ctx.beginPath();
-        ctx.moveTo(m.x,m.y);
-        ctx.lineTo(m.x-m.vx*(m.len/14),m.y-m.vy*(m.len/14));
-        ctx.stroke();
-      }
-      if(running)rafId=requestAnimationFrame(drawFrame);
-    }
+    if(!reducedMotion&&running)rafId=requestAnimationFrame(drawFrame);
   }
 
   function start(){
     if(running)return;
     running=true;
-    warp=0;
     resize();
     if(!reducedMotion)rafId=requestAnimationFrame(drawFrame);
   }
@@ -502,15 +511,24 @@ function initStarfield(){
     running=false;
     if(rafId){cancelAnimationFrame(rafId);rafId=0;}
   }
-  function close(){
-    if(overlay.classList.contains('leaving'))return;
-    warp=1;
+  function closeImmediate(){
+    stop();
+    overlay.hidden=true;
     overlay.classList.add('leaving');
     document.body.classList.remove('portal-open');
     document.body.classList.add('workbench-ready');
-    setTimeout(()=>{overlay.hidden=true;stop();},560);
+    window.QygBtStudio?.onActivated?.();
+  }
+  function close(){
+    if(overlay.classList.contains('leaving')){closeImmediate();return;}
+    stop();
+    overlay.classList.add('leaving');
+    document.body.classList.remove('portal-open');
+    document.body.classList.add('workbench-ready');
+    setTimeout(()=>{overlay.hidden=true;window.QygBtStudio?.onActivated?.();},260);
   }
   function open(){
+    populateEntryRecentProjects(close);
     overlay.hidden=false;
     document.body.classList.add('portal-open');
     document.body.classList.remove('workbench-ready');
@@ -518,11 +536,18 @@ function initStarfield(){
     start();
   }
 
+  const skipCheck=$('skipPortalCheck');
+  let skipSaved=false;
+  try{skipSaved=localStorage.getItem(SKIP_PORTAL_KEY)==='1';}catch(_){}
+  if(skipCheck){
+    skipCheck.checked=skipSaved;
+    skipCheck.addEventListener('change',()=>{
+      try{localStorage.setItem(SKIP_PORTAL_KEY,skipCheck.checked?'1':'0');}catch(_){}
+    });
+  }
+
   window.addEventListener('resize',()=>{if(running)resize();});
-  overlay.addEventListener('pointermove',e=>{
-    pointer.tx=(e.clientX/Math.max(1,width)-0.5)*2;
-    pointer.ty=(e.clientY/Math.max(1,height)-0.5)*2;
-  });
+  darkQuery.addEventListener?.('change',()=>{if(running)seedStars();});
   window.addEventListener('keydown',e=>{
     if(e.key==='Enter'&&!overlay.hidden&&!overlay.classList.contains('leaving')){
       e.preventDefault();
@@ -531,66 +556,91 @@ function initStarfield(){
   });
   $('enterWorkbench')?.addEventListener('click',close);
   $('reopenPortal')?.addEventListener('click',open);
-  document.querySelectorAll('[data-entry-view]').forEach(btn=>{
-    btn.addEventListener('click',()=>setView(btn.dataset.entryView));
-  });
 
-  start();
+  populateEntryRecentProjects(close);
+  if(skipSaved||reducedMotion){
+    closeImmediate();
+  }else{
+    start();
+  }
   return {open,close};
 }
 
-function initDynamicInteractions(){
-  if(window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;
-  document.addEventListener('pointermove',e=>{
-    const card=e.target.closest?.('.panel, .tele-card, .view-tab');
-    if(!card)return;
-    const rect=card.getBoundingClientRect();
-    card.style.setProperty('--mx',(e.clientX-rect.left)+'px');
-    card.style.setProperty('--my',(e.clientY-rect.top)+'px');
-  },{passive:true});
-
-  document.addEventListener('pointerdown',e=>{
-    const btn=e.target.closest?.('button:not(:disabled):not(.text-button)');
-    if(!btn)return;
-    const rect=btn.getBoundingClientRect();
-    const ripple=document.createElement('span');
-    ripple.className='btn-ripple';
-    ripple.style.left=(e.clientX-rect.left)+'px';
-    ripple.style.top=(e.clientY-rect.top)+'px';
-    btn.appendChild(ripple);
-    setTimeout(()=>ripple.remove(),580);
-  });
-}
-
 function bindControls(){
-  const links=Array.from(document.querySelectorAll('.sidebar .nav'));
-  links.forEach(link=>link.addEventListener('click',()=>{
-    links.forEach(item=>item.classList.toggle('active',item===link));
-  }));
+  try{
+    const savedTheme=localStorage.getItem(THEME_KEY);
+    if(savedTheme==='light'||savedTheme==='dark')applyThemePreference(savedTheme);
+  }catch(_){}
+
+  $('themeToggle')?.addEventListener('click',cycleTheme);
   document.querySelectorAll('[data-view-btn]').forEach(btn=>{
     btn.addEventListener('click',()=>setView(btn.dataset.viewBtn));
   });
+  $('topbarProjectBtn')?.addEventListener('click',e=>{
+    e.stopPropagation();
+    if(currentView==='debug')setView('design');
+    window.QygBtStudio?.toggleProjectMenu?.();
+  });
+  $('topbarCheckBtn')?.addEventListener('click',()=>{
+    if(currentView==='debug')setView('design');
+    window.QygBtStudio?.openIssuesDock?.();
+  });
+  $('openDeployDrawer')?.addEventListener('click',()=>{
+    if(currentView==='debug')setView('design');
+    window.QygBtStudio?.toggleDeployDrawer?.(true);
+  });
+  $('openCsvEditorBtn')?.addEventListener('click',()=>{
+    setView('configure',{configSection:'csv'});
+  });
+  $('moreRefereeDetails')?.addEventListener('toggle',e=>{
+    e.currentTarget.dataset.userToggled='1';
+  });
   portalController=initStarfield();
-  initDynamicInteractions();
 }
 
 async function init(){
   bindControls();
-  const response=await fetch('/api/schema');if(!response.ok)throw Error('无法读取消息接口');
-  const data=await response.json();schema=data.messages;token=data.token;settings=data.settings||{input_source:'web'};
-  for(const [name,spec] of Object.entries(schema)){
-    if(settings.input_source==='referee'&&!['GameStatus','RobotStatus'].includes(name))continue;
-    $('messageType').add(new Option(spec.command+' · '+spec.label,name));
+  window.QygWorkbench={
+    getState:()=>state,
+    getMode:()=>mode(),
+    getToken:()=>token,
+    setView,
+    stopAllPublishing:()=>handle(async()=>{await request({operation:'stop_all'});await refresh();notice('已停止全部周期测试输入。');})(),
+  };
+  try{
+    const response=await fetch('/api/schema');if(!response.ok)throw Error('无法读取消息接口');
+    const data=await response.json();schema=data.messages;token=data.token;settings=data.settings||{input_source:'web'};
+    $('quickHpNote').textContent=`RobotStatus · ${schema.RobotStatus.default_rate} Hz`;
+    for(const [name,spec] of Object.entries(schema)){
+      if(settings.input_source==='referee'&&!['GameStatus','RobotStatus'].includes(name))continue;
+      $('messageType').add(new Option(spec.command+' · '+spec.label,name));
+    }
+    await refresh();renderFields();
+    $('messageType').onchange=renderFields;$('loadValues').onclick=handle(renderFields);
+    $('sendOnce').onclick=handle(()=>publish('once'));$('sendLoop').onclick=handle(()=>publish('start'));$('stopOne').onclick=handle(()=>publish('stop'));
+    $('prepare').onclick=handle(()=>quick(1));$('start').onclick=handle(()=>quick(4));$('finish').onclick=handle(()=>quick(5));
+    const stopHandler=handle(async()=>{await request({operation:'stop_all'});await refresh();notice('已停止全部周期测试输入。');});
+    $('stopAll').onclick=stopHandler;
+    if($('globalStopAll'))$('globalStopAll').onclick=stopHandler;
+    document.querySelectorAll('[data-quick-hp]').forEach(btn=>{
+      btn.addEventListener('click',handle(()=>quickHp(btn.dataset.quickHp)));
+    });
+    if($('quickHpApply'))$('quickHpApply').onclick=handle(()=>quickHp($('quickHpInput')?.value));
+    $('visionValid').onclick=handle(()=>vision('valid'));$('visionInvalid').onclick=handle(()=>vision('invalid'));$('visionStop').onclick=handle(()=>vision('stop'));
+    $('fields').onsubmit=event=>event.preventDefault();
+    notice(settings.input_source==='referee'?'真实裁判只读模式：在服务器控制开始与结束。':'Web 模拟调试模式：测试发布不会自动启动，页面失联 3 秒自动停止。');
+    async function poll(){try{await refresh();}catch(error){$('connection').textContent='连接中断';$('connection').className='badge compact-badge offline';if($('entryConnection')){$('entryConnection').textContent='后端连接中断';$('entryConnection').className='badge offline';}if($('sourcePill')){$('sourcePill').textContent='后端已断开';$('sourcePill').className='topbar-pill';}updateGlobalPublishingIndicator(null,false);applyModeControls(false);window.QygBtStudio?.onWorkbenchState?.(state, false);notice(error.message,true);}setTimeout(poll,500);}
+    setTimeout(poll,500);
+  }catch(error){
+    $('connection').textContent='离线编辑';
+    $('connection').className='badge compact-badge offline';
+    if($('entryConnection')){$('entryConnection').textContent='后端离线 · 编辑器可用';$('entryConnection').className='badge offline';}
+    if($('sourcePill')){$('sourcePill').textContent='离线编辑模式';$('sourcePill').className='topbar-pill';}
+    updateGlobalPublishingIndicator(null,false);
+    applyViewLayout(false, mode());
+    applyModeControls(false);
+    window.QygBtStudio?.onWorkbenchState?.(null, false);
+    notice('本地 ROS 后端未连接：监控与模拟发布已锁定，「设计」与「配置」仍可完全离线使用。', true);
   }
-  await refresh();renderFields();
-  $('messageType').onchange=renderFields;$('loadValues').onclick=handle(renderFields);
-  $('sendOnce').onclick=handle(()=>publish('once'));$('sendLoop').onclick=handle(()=>publish('start'));$('stopOne').onclick=handle(()=>publish('stop'));
-  $('prepare').onclick=handle(()=>quick(1));$('start').onclick=handle(()=>quick(4));$('finish').onclick=handle(()=>quick(5));
-  $('stopAll').onclick=handle(async()=>{await request({operation:'stop_all'});await refresh();notice('已停止全部周期测试输入。');});
-  $('visionValid').onclick=handle(()=>vision('valid'));$('visionInvalid').onclick=handle(()=>vision('invalid'));$('visionStop').onclick=handle(()=>vision('stop'));
-  $('fields').onsubmit=event=>event.preventDefault();
-  notice(settings.input_source==='referee'?'真实裁判只读模式：在服务器控制开始和结束。':'模拟输入模式：发布数据只作用于决策；页面不会自动启动发布。');
-  async function poll(){try{await refresh();}catch(error){$('connection').textContent='后端连接中断';$('connection').className='badge offline';if($('livePill'))$('livePill').classList.add('offline');if($('entryConnection')){$('entryConnection').textContent='后端连接中断';$('entryConnection').className='badge offline';}$('sidebarDot').className='dot offline';$('sidebarStatus').textContent='后端已断开';applyModeControls(false);notice(error.message,true);}setTimeout(poll,500);}
-  setTimeout(poll,500);
 }
 init().catch(error=>notice(error.message,true));

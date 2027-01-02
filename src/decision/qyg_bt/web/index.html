@@ -2,279 +2,309 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>QYG · 哨兵决策控制台</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>QYG · 哨兵决策工作台</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/bt_studio.css">
+  <script src="/bt_studio_model.js" defer></script>
+  <script src="/bt_studio_xml.js" defer></script>
+  <script src="/bt_studio_validator.js" defer></script>
+  <script src="/bt_studio_params.js" defer></script>
+  <script src="/bt_studio_csv.js" defer></script>
+  <script src="/bt_studio_project.js" defer></script>
+  <script src="/bt_studio.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
-<body data-view="test" class="portal-open">
-  <!-- ORBITAL DEEP-SPACE ENTRANCE PORTAL -->
+<body data-view="design" class="portal-open">
+  <!-- 精简星空启动入口：仅保留品牌、最近工程与进入工作台，支持跳过动画 -->
   <div id="entryOverlay" class="entry-overlay" role="dialog" aria-modal="true" aria-labelledby="entryTitle">
     <canvas id="starfieldCanvas" class="starfield-canvas" aria-hidden="true"></canvas>
-    <div class="orbital-horizon" aria-hidden="true"></div>
-    <div class="entry-shell">
-      <div class="entry-top-meta">
-        <span>QYG // RMUL 2027</span>
-        <span class="meta-sep"></span>
-        <span>AUTONOMOUS SENTRY FLIGHT DECK</span>
-      </div>
+    <div class="entry-shell glass">
       <div class="entry-emblem" aria-hidden="true">
-        <span class="emblem-orbit"></span>
-        <b>Q</b>
+        <span class="brand-mark large">
+          <svg class="ui-ico" viewBox="0 0 18 18" aria-hidden="true"><rect x="6" y="2" width="6" height="4" rx="1.2"/><rect x="2" y="12" width="5.5" height="4" rx="1.2"/><rect x="10.5" y="12" width="5.5" height="4" rx="1.2"/><path d="M9 6v3M4.75 12V9h8.5v3"/></svg>
+        </span>
       </div>
-      <h2 id="entryTitle" class="entry-title">哨兵决策控制台</h2>
-      <p class="entry-sub">SENTRY MISSION CONTROL · REAL-TIME TELEMETRY &amp; BEHAVIOR TREE</p>
+      <div class="entry-eyebrow">QYG · RMUL 2027</div>
+      <h1 id="entryTitle" class="entry-title">哨兵决策工作台</h1>
       <div class="entry-status-strip">
         <span id="entryConnection" class="badge">正在连接本地后端</span>
-        <span id="entryModeBadge" class="tag mode-pill">等待任务类型</span>
+        <span id="entryModeBadge" class="tag mode-pill">等待任务状态</span>
       </div>
-      <div class="entry-mode-picks" role="group" aria-label="快捷进入模式">
-        <button type="button" class="entry-mode-pill" data-entry-view="pvp">PVP 巡逻</button>
-        <button type="button" class="entry-mode-pill active" data-entry-view="test">决策测验</button>
-        <button type="button" class="entry-mode-pill" data-entry-view="referee">真实裁判观测</button>
+      <div id="entryRecentWrap" class="entry-recent" hidden>
+        <div class="entry-recent-label">最近工程</div>
+        <div id="entryRecentList" class="entry-recent-list"></div>
       </div>
-      <button type="button" id="enterWorkbench" class="entry-btn">
-        <span>进入控制台</span>
-        <em aria-hidden="true">→</em>
-      </button>
-      <div class="entry-hint">PRESS ENTER TO INITIALIZE · ZERO-OVERHEAD STANDBY AFTER LAUNCH</div>
+      <div class="entry-actions">
+        <button type="button" id="enterWorkbench" class="primary entry-btn">进入工作台</button>
+      </div>
+      <label class="entry-skip-row">
+        <input type="checkbox" id="skipPortalCheck">
+        <span>下次直接进入工作台（跳过启动动画）</span>
+      </label>
+      <div class="entry-hint">按 Enter 立即进入 · 进入后自动停止星空渲染以降低 CPU 占用</div>
     </div>
   </div>
 
-  <!-- SUBTLE DEEP-SPACE BACKDROP -->
-  <div class="space-backdrop" aria-hidden="true"></div>
-
-  <aside class="sidebar">
-    <a class="brand" href="#">
-      <b>Q</b>
-      <span>QYG<span class="muted">FLIGHT DECK</span></span>
-    </a>
-
-    <div class="nav-title">MODE // 模式</div>
-    <div class="sidebar-modes" role="tablist" aria-label="侧栏工作台模式">
-      <button type="button" class="side-mode" data-view-btn="pvp" role="tab" aria-selected="false">PVP 巡逻</button>
-      <button type="button" class="side-mode" data-view-btn="test" role="tab" aria-selected="true">决策测验</button>
-      <button type="button" class="side-mode" data-view-btn="referee" role="tab" aria-selected="false">真实裁判观测</button>
+  <!-- 单行统一顶栏（52px）：左品牌+工程下拉 | 中三态分段切换 | 右检查+导出 -->
+  <header class="app-topbar" role="banner">
+    <div class="topbar-left">
+      <button type="button" id="reopenPortal" class="brand-compact" title="打开启动入口">
+        <span class="brand-mark" aria-hidden="true">
+          <svg class="ui-ico" viewBox="0 0 18 18"><rect x="6" y="2" width="6" height="4" rx="1.2"/><rect x="2" y="12" width="5.5" height="4" rx="1.2"/><rect x="10.5" y="12" width="5.5" height="4" rx="1.2"/><path d="M9 6v3M4.75 12V9h8.5v3"/></svg>
+        </span>
+        <span class="brand-word">QYG</span>
+      </button>
+      <span class="topbar-divider" aria-hidden="true"></span>
+      <button type="button" id="topbarProjectBtn" class="topbar-project-btn" aria-haspopup="menu" aria-expanded="false" title="工程菜单：切换模板、草稿箱、导入导出">
+        <span id="topbarProjectName">空白决策草稿</span>
+        <span id="topbarDirtyDot" class="topbar-dirty-dot" hidden title="有未导出修改"></span>
+        <svg class="ui-ico chevron" viewBox="0 0 16 16" aria-hidden="true"><polyline points="4.5 6.2 8 9.8 11.5 6.2"/></svg>
+      </button>
     </div>
 
-    <div class="nav-title">TELEMETRY // 导航</div>
-    <a class="nav active" href="#mission" data-section="mission"><em class="nav-idx">01</em> <span id="missionNav">决策任务</span></a>
-    <a class="nav" id="patrolNav" href="#patrolPanel" data-section="patrolPanel" hidden><em class="nav-idx">02</em> <span>CSV 巡逻进度</span></a>
-    <a class="nav" id="quickNav" href="#quickPanel" data-section="quickPanel"><em class="nav-idx">02</em> <span>比赛快捷控制</span></a>
-    <a class="nav" id="inputNavLink" href="#inputs" data-section="inputs"><em class="nav-idx">03</em> <span id="inputNav">裁判输入</span></a>
-    <a class="nav" id="visionNavLink" href="#vision" data-section="vision"><em class="nav-idx">04</em> <span>视觉目标测试</span></a>
-    <a class="nav" id="eventsNavLink" href="#events" data-section="events"><em class="nav-idx">05</em> <span>实际反馈记录</span></a>
-
-    <div class="sidebar-note">
-      <div class="sidebar-live"><span class="dot" id="sidebarDot"></span><span id="sidebarStatus">直接连接 ROS 2</span></div>
-      <p>视图可自由切换；真实裁判写保护由后端与决策反馈硬锁。</p>
+    <div class="topbar-center">
+      <nav class="workspace-seg" role="tablist" aria-label="一级工作空间">
+        <button type="button" class="ws-tab active" data-view-btn="design" role="tab" aria-selected="true">
+          <svg class="ui-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="1.5" width="6" height="3.5" rx="1"/><rect x="1.5" y="11" width="5" height="3.5" rx="1"/><rect x="9.5" y="11" width="5" height="3.5" rx="1"/><path d="M8 5v3M4 11V8h8v3"/></svg>
+          <span>设计</span>
+        </button>
+        <button type="button" class="ws-tab" data-view-btn="configure" role="tab" aria-selected="false">
+          <svg class="ui-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/><circle cx="6" cy="4" r="1.5"/><circle cx="10.5" cy="8" r="1.5"/><circle cx="5" cy="12" r="1.5"/></svg>
+          <span>配置</span>
+        </button>
+        <button type="button" class="ws-tab" data-view-btn="debug" role="tab" aria-selected="false">
+          <svg class="ui-ico" viewBox="0 0 16 16" aria-hidden="true"><polyline points="1.5 9 4.5 9 6.5 3.5 9.5 12.5 11.5 7 14.5 7"/></svg>
+          <span>调试</span>
+        </button>
+      </nav>
     </div>
-  </aside>
 
-  <main>
-    <header>
-      <div>
-        <div class="eyebrow">QYG // RMUL 2027 · MISSION CONTROL</div>
-        <h1>哨兵决策工作台</h1>
-        <p id="missionSummary">等待决策反馈，确认当前任务与输入来源。</p>
+    <div class="topbar-right">
+      <!-- 跨工作空间常驻：只要存在周期测试发布就显眼提示并提供一键停止 -->
+      <div id="globalPublishingBanner" class="pub-live-pill" role="alert" hidden>
+        <span class="pub-dot" aria-hidden="true"></span>
+        <span id="globalPublishingText">正在周期发送测试数据</span>
+        <button type="button" id="globalStopAll" class="pub-stop-btn">停止全部</button>
       </div>
-      <div class="header-status">
-        <button type="button" id="reopenPortal" class="portal-trigger" title="返回深空入口">ORBIT VIEW</button>
-        <div class="live-telemetry-pill" id="livePill">
-          <span class="live-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-          <span id="connection" class="badge">正在连接本地后端</span>
-        </div>
-      </div>
-    </header>
 
-    <section class="view-switcher-bar" aria-label="工作台视图模式切换">
-      <div class="view-tabs" role="tablist">
-        <button type="button" class="view-tab" data-view-btn="pvp" role="tab" aria-selected="false">
-          <span class="tab-code">01 / PATROL</span>
-          <strong>PVP 巡逻模式</strong>
-          <small>突出 CSV 航点进度、到点等待与视觉暂停</small>
-        </button>
-        <button type="button" class="view-tab" data-view-btn="test" role="tab" aria-selected="true">
-          <span class="tab-code">02 / SIMULATION</span>
-          <strong>决策测验模式</strong>
-          <small>完整 14 类裁判注入、快捷比赛与视觉模拟</small>
-        </button>
-        <button type="button" class="view-tab" data-view-btn="referee" role="tab" aria-selected="false">
-          <span class="tab-code">03 / READ-ONLY</span>
-          <strong>真实裁判观测</strong>
-          <small>极简赛场只读监控屏，隐藏模拟测试控件</small>
-        </button>
-      </div>
-    </section>
+      <button type="button" id="themeToggle" class="topbar-icon-ghost" title="切换浅色 / 深色主题" aria-label="切换浅色或深色主题">
+        <svg class="ui-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3.1"/><path d="M8 1.6v1.5M8 12.9v1.5M1.6 8h1.5M12.9 8h1.5M3.5 3.5l1.1 1.1M11.4 11.4l1.1 1.1M12.5 3.5l-1.1 1.1M4.6 11.4l-1.1 1.1"/></svg>
+      </button>
 
-    <div id="notice" class="notice" role="status">正在读取消息接口…</div>
-    <div id="viewGuardNotice" class="notice warn-notice" role="status" hidden></div>
+      <button type="button" id="topbarCheckBtn" class="topbar-check-btn" title="检查行为树结构与问题">
+        <svg class="ui-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><polyline points="5.4 8.2 7.2 10 10.8 6.2"/></svg>
+        <span>检查</span>
+        <span id="topbarCheckBadge" class="topbar-check-badge" hidden>0</span>
+      </button>
 
-    <section class="panel mode-panel" aria-label="启动模式与输入来源">
-      <div class="mode-top">
-        <div class="source-badges">
-          <span id="missionMode" class="tag mode-pill">等待任务类型</span>
-          <span id="refereeMode" class="badge">等待裁判来源</span>
-          <span id="visionMode" class="badge">等待视觉来源</span>
-        </div>
-        <span id="modeLockHint" class="subtle mode-hint">启动时锁定输入源</span>
-      </div>
-      <p id="modeNote" class="subtle">输入模式在启动时选择，页面不在运行中切换真实与模拟输入。</p>
-      <div id="sourceMismatch" class="notice error" role="alert" hidden></div>
-      <div class="facts input-facts telemetry-cards">
-        <div class="tele-card">
-          <small>HP TELEMETRY // 决策收到的血量</small>
-          <strong id="robotHp">—</strong>
-          <div class="meter" aria-hidden="true"><div id="hpBarFill" class="meter-fill" style="width:0%"></div></div>
-        </div>
-        <div class="tele-card">
-          <small>LINK LATENCY // 血量输入距上次接收</small>
-          <strong id="robotAge">—</strong>
-          <span id="robotFreshHint" class="tele-sub">等待 RobotStatus</span>
-        </div>
-        <div class="tele-card">
-          <small>VISION LOCK // 决策收到的视觉参考</small>
-          <strong id="observedVision">—</strong>
-          <span id="visionSubHint" class="tele-sub">等待视觉状态</span>
-        </div>
-      </div>
-    </section>
+      <button type="button" id="openDeployDrawer" class="topbar-primary-btn" title="打开导出与部署抽屉">
+        <span>导出</span>
+        <svg class="ui-ico chevron" viewBox="0 0 16 16" aria-hidden="true"><polyline points="4.5 6.2 8 9.8 11.5 6.2"/></svg>
+      </button>
+    </div>
+  </header>
 
-    <section id="mission" class="mission-grid">
-      <article class="panel mission" id="missionCard" data-state="idle">
-        <div class="panel-title">
-          <h2>决策实际反馈</h2>
-          <span id="feedbackAge" class="subtle age-pill">尚未收到</span>
-        </div>
-        <div class="eyebrow">ACTIVE MISSION STATE</div>
-        <div id="task" class="task">等待决策节点</div>
-        <p id="reason" class="reason">启动 qyg_bt 后，这里显示节点实际发布的任务与选择原因。</p>
-        <div class="flow" id="taskFlow">
-          <span data-step="0">比赛与血量</span><i>—</i>
-          <span data-step="1">任务目标</span><i>—</i>
-          <span data-step="2">Nav2 执行</span><i>—</i>
-          <span data-step="3">到达 / 驻守</span>
-        </div>
-        <div class="facts">
-          <div><small>MATCH PHASE // 比赛阶段</small><strong id="receivedPhase">—</strong></div>
-          <div><small>T-MINUS // 剩余时间</small><strong id="receivedTime">—</strong></div>
-          <div><small>INPUT AGE // 输入延迟</small><strong id="inputAge">—</strong></div>
-        </div>
-      </article>
+  <!-- 主工作区容器：占满剩余 100dvh 空间 -->
+  <main class="app-shell">
+    <!-- 工作空间 1 & 2：设计（行为树画布 IDE）与 配置（YAML + CSV）以及导出部署抽屉均由 btStudioRoot 托管 -->
+    <section id="btStudioRoot" class="bt-studio-root" aria-label="行为树设计与配置工作台"></section>
 
-      <article class="panel target-panel">
-        <div class="panel-title">
-          <h2>任务目标与导航</h2>
-          <span class="tag">配置来自决策</span>
-        </div>
-        <div class="goal-placeholder" id="goalBox">
-          <div class="radar-sweep" aria-hidden="true"></div>
-          <div class="target-symbol" id="targetSymbol">＋</div>
-          <strong id="goal">等待决策反馈</strong>
-          <p id="goalNote">目标未配置时保持等待，不发送占位目标。</p>
-        </div>
-        <dl>
-          <div><dt>Action 服务</dt><dd id="action">navigate_to_pose</dd></div>
-          <div><dt>服务就绪</dt><dd id="navReady">未知</dd></div>
-          <div><dt>导航执行状态</dt><dd id="navState">—</dd></div>
-          <div><dt>反馈剩余距离</dt><dd id="distance">—</dd></div>
-        </dl>
-        <p class="subtle">导航成功表示到达目标，不等于裁判系统确认占领。</p>
-      </article>
-    </section>
-
-    <section id="patrolPanel" class="panel patrol-panel" hidden>
-      <div class="panel-title">
-        <div>
-          <h2>CSV 巡逻进度</h2>
-          <p>路线在决策启动时加载。保存 CSV 后，重启决策才会使用新点位。</p>
-        </div>
-        <span id="patrolLoad" class="badge">等待巡逻反馈</span>
-      </div>
-      <div id="patrolStepper" class="patrol-stepper" hidden></div>
-      <div class="patrol-facts">
-        <div class="tele-card"><small>WAYPOINT // 当前巡逻点</small><strong id="patrolPoint">—</strong></div>
-        <div class="tele-card"><small>TOTAL NODES // 已加载点数</small><strong id="patrolCount">—</strong></div>
-        <div class="tele-card"><small>HOLD TIMER // 剩余到点等待</small><strong id="patrolWait">—</strong></div>
-      </div>
-      <div class="message-info" id="patrolCsv">等待决策报告 CSV 路径</div>
-      <p id="patrolNote" class="subtle">视觉暂停保留当前点；导航失败不自动跳点。</p>
-    </section>
-
-    <section class="panel quick" id="quickPanel">
-      <div>
-        <h2>模拟比赛状态</h2>
-        <p id="quickNote">每秒发布 1 次模拟 GameStatus，其他输入不自动启动。</p>
-      </div>
-      <div class="buttons">
-        <button id="prepare" class="secondary">模拟准备</button>
-        <button id="start" class="primary">模拟开始</button>
-        <button id="finish" class="secondary">模拟结束</button>
-        <button id="stopAll" class="danger">停止全部测试发布</button>
-      </div>
-    </section>
-
-    <section id="inputs" class="panel">
-      <div class="panel-title">
-        <div>
-          <h2 id="inputsHeading">裁判输入消息</h2>
-          <p id="inputDescription">等待输入模式。</p>
-        </div>
-        <span id="publishState" class="badge">未发送</span>
-      </div>
-      <div class="editor-grid">
-        <div class="editor-sidebar">
-          <label for="messageType">选择消息</label>
-          <select id="messageType"></select>
-          <div id="messageInfo" class="message-info"></div>
-          <div class="sim-only-controls">
-            <label for="rate">周期频率 / Hz</label>
-            <input id="rate" type="number" min="0.2" max="50" step="0.1" value="1">
-            <label class="check"><input id="countdown" type="checkbox" checked>GameStatus 剩余时间自动递减</label>
+    <!-- 工作空间 3：调试（实时决策反馈 + 快捷测试控制 + 可折叠 14 类裁判消息） -->
+    <section id="debugWorkspace" class="debug-workspace" aria-label="决策实时调试与观测" hidden>
+      <div class="debug-scroll">
+        <div class="debug-status-strip">
+          <div class="debug-status-badges">
+            <span id="connection" class="badge compact-badge">连接中</span>
+            <span id="sourcePill" class="topbar-pill" title="当前 ROS 实际输入来源（由启动参数锁定，切换界面不会改变）">离线编辑</span>
+            <span id="missionMode" class="tag mode-pill">等待任务类型</span>
+            <span id="refereeMode" class="badge">等待裁判来源</span>
+            <span id="visionMode" class="badge">等待视觉来源</span>
+            <span id="feedbackAge" class="age-pill">尚未收到反馈</span>
           </div>
-          <p id="inputSafetyNote" class="subtle">模拟发布在页面失联后自动停止。</p>
-          <div class="buttons vertical">
-            <button id="sendOnce" class="secondary sim-only-btn">发送一次</button>
-            <button id="sendLoop" class="primary sim-only-btn">应用字段并周期发送</button>
-            <button id="stopOne" class="secondary sim-only-btn">停止当前消息周期发送</button>
-            <button id="loadValues" class="text-button">载入后端当前字段值</button>
+          <span id="modeLockHint" class="subtle">输入来源在启动时锁定</span>
+        </div>
+
+        <div id="sourceMismatch" class="notice error" role="alert" hidden></div>
+        <div id="notice" class="notice compact-notice" role="status">正在读取消息接口…</div>
+
+        <div class="debug-main-grid">
+          <!-- 左主栏：优先展示任务、原因、血量、剩余时间、视觉、导航、当前目标与巡逻进度 -->
+          <div class="debug-left-col">
+            <article class="d-card mission" id="missionCard" data-state="idle">
+              <div class="d-card-head">
+                <div>
+                  <div class="d-eyebrow">当前任务与选择原因</div>
+                  <div id="task" class="task-compact">等待决策节点</div>
+                </div>
+                <span id="receivedPhase" class="tag">阶段：—</span>
+              </div>
+              <p id="reason" class="reason-compact">启动 qyg_bt 后，此处实时显示节点发布的实际任务与原因。</p>
+              <div class="flow compact-flow" id="taskFlow">
+                <span data-step="0">比赛与血量</span><i aria-hidden="true">›</i>
+                <span data-step="1">任务目标</span><i aria-hidden="true">›</i>
+                <span data-step="2">Nav2 执行</span><i aria-hidden="true">›</i>
+                <span data-step="3">到达 / 驻守</span>
+              </div>
+
+              <div class="kpi-row">
+                <div class="kpi-cell">
+                  <small>当前血量</small>
+                  <strong id="robotHp">—</strong>
+                  <div class="meter" aria-hidden="true"><div id="hpBarFill" class="meter-fill" style="width:0%"></div></div>
+                  <span id="robotFreshHint" class="kpi-sub">等待 RobotStatus</span>
+                </div>
+                <div class="kpi-cell">
+                  <small>比赛剩余时间</small>
+                  <strong id="receivedTime">—</strong>
+                  <span class="kpi-sub">比赛输入年龄：<em id="inputAge">—</em></span>
+                </div>
+                <div class="kpi-cell">
+                  <small>视觉状态</small>
+                  <strong id="observedVision">—</strong>
+                  <span id="visionSubHint" class="kpi-sub">等待视觉状态</span>
+                </div>
+                <div class="kpi-cell">
+                  <small>导航状态</small>
+                  <strong id="navState">—</strong>
+                  <span class="kpi-sub">剩余距离：<em id="distance">—</em> · 服务：<em id="navReady">未知</em></span>
+                </div>
+              </div>
+            </article>
+
+            <div class="debug-sub-grid">
+              <article class="d-card">
+                <div class="d-card-head">
+                  <h2>当前目标</h2>
+                  <span id="action" class="mono-pill">navigate_to_pose</span>
+                </div>
+                <div class="goal-compact" id="goalBox">
+                  <div class="target-symbol compact" id="targetSymbol" aria-hidden="true">＋</div>
+                  <div class="goal-compact-text">
+                    <strong id="goal">等待决策反馈</strong>
+                    <p id="goalNote">目标未配置时保持等待，不发送占位原点。</p>
+                  </div>
+                </div>
+                <div class="debug-meta-line">
+                  <span>血量输入年龄：<strong id="robotAge">—</strong></span>
+                  <span id="modeNote" class="subtle">输入来源在启动时锁定。</span>
+                </div>
+              </article>
+
+              <article id="patrolPanel" class="d-card" hidden>
+                <div class="d-card-head">
+                  <h2>巡逻进度</h2>
+                  <div class="inline-actions">
+                    <span id="patrolLoad" class="badge">等待反馈</span>
+                    <button type="button" id="openCsvEditorBtn" class="compact-btn">编辑 CSV</button>
+                  </div>
+                </div>
+                <div id="patrolStepper" class="patrol-stepper" hidden></div>
+                <div class="patrol-mini-facts">
+                  <div><small>当前点</small><strong id="patrolPoint">—</strong></div>
+                  <div><small>点数</small><strong id="patrolCount">—</strong></div>
+                  <div><small>等待剩余</small><strong id="patrolWait">—</strong></div>
+                </div>
+                <div class="mono-note" id="patrolCsv">等待决策报告 CSV 路径</div>
+                <p id="patrolNote" class="subtle compact-sub">视觉暂停保留当前点；导航失败不自动跳点。</p>
+              </article>
+            </div>
+
+            <article id="events" class="d-card">
+              <div class="d-card-head">
+                <h2>发送与决策记录</h2>
+                <span class="subtle">仅记录状态摘要，不伪造逐节点执行</span>
+              </div>
+              <ol id="eventList" class="events compact-events"><li>等待第一条记录…</li></ol>
+            </article>
           </div>
+
+          <!-- 右侧快捷测试栏：比赛阶段、血量快捷调节、视觉快捷开关与总停止 -->
+          <aside class="debug-right-col" aria-label="快捷测试控制">
+            <section class="d-card" id="quickPanel">
+              <div class="d-card-head">
+                <h2>比赛快捷控制</h2>
+                <span class="subtle" id="quickNote">1 Hz GameStatus</span>
+              </div>
+              <div class="quick-btn-grid">
+                <button type="button" id="prepare" class="secondary sim-only-btn">准备</button>
+                <button type="button" id="start" class="primary sim-only-btn">开始</button>
+                <button type="button" id="finish" class="secondary sim-only-btn">结束</button>
+              </div>
+              <button type="button" id="stopAll" class="danger full-btn">停止全部测试发布</button>
+            </section>
+
+            <section class="d-card" id="quickHpPanel">
+              <div class="d-card-head">
+                <h2>血量快捷调节</h2>
+                <span class="subtle" id="quickHpNote">RobotStatus</span>
+              </div>
+              <div class="hp-presets">
+                <button type="button" class="compact-btn sim-only-btn" data-quick-hp="400">400 满血</button>
+                <button type="button" class="compact-btn sim-only-btn" data-quick-hp="320">320 退出补给</button>
+                <button type="button" class="compact-btn sim-only-btn" data-quick-hp="80">80 触发低血</button>
+                <button type="button" class="compact-btn sim-only-btn" data-quick-hp="0">0 阵亡</button>
+              </div>
+              <div class="hp-custom-row">
+                <input type="number" id="quickHpInput" min="0" max="600" step="10" value="400" aria-label="自定义当前血量">
+                <button type="button" id="quickHpApply" class="secondary sim-only-btn">发送血量</button>
+              </div>
+              <p class="subtle compact-sub">NeedsSupply C++ 硬编码阈值：&lt;100 进入补给，&gt;300 退出。</p>
+            </section>
+
+            <section class="d-card" id="vision">
+              <div class="d-card-head">
+                <h2>视觉快捷测试</h2>
+                <span id="visionState" class="badge">未发送</span>
+              </div>
+              <div class="quick-btn-grid">
+                <button type="button" id="visionValid" class="primary">true 有效</button>
+                <button type="button" id="visionInvalid" class="secondary">false 无效</button>
+                <button type="button" id="visionStop" class="secondary">停止</button>
+              </div>
+              <p id="visionNote" class="subtle compact-sub">20 Hz 模拟 /qyg/input/vision_target；页面失联 3 秒自动停止。</p>
+            </section>
+          </aside>
         </div>
-        <div>
-          <div id="helpers" class="helpers"></div>
-          <form id="fields" class="fields" autocomplete="off"></form>
-          <div id="constantInfo" class="subtle constants"></div>
-        </div>
+
+        <!-- 完整 14 类裁判消息收纳在可折叠面板中，真实裁判模式下自动展开只读字段 -->
+        <details id="moreRefereeDetails" class="d-card more-referee-details">
+          <summary class="more-referee-summary">
+            <span id="inputsHeading">更多裁判数据（全部 14 类消息）</span>
+            <span class="summary-right">
+              <span id="publishState" class="badge">未发送</span>
+              <span class="subtle" id="inputDescription">展开编辑或观测全部裁判消息字段</span>
+            </span>
+          </summary>
+          <section id="inputs" class="inputs-inner">
+            <div class="editor-grid">
+              <div class="editor-sidebar">
+                <label for="messageType">选择消息</label>
+                <select id="messageType"></select>
+                <div id="messageInfo" class="message-info"></div>
+                <div class="sim-only-controls">
+                  <label for="rate">周期频率 / Hz</label>
+                  <input id="rate" type="number" min="0.2" max="50" step="0.1" value="1">
+                  <label class="check"><input id="countdown" type="checkbox" checked>GameStatus 剩余时间自动递减</label>
+                </div>
+                <p id="inputSafetyNote" class="subtle">模拟发布在页面失联 3 秒后自动停止。</p>
+                <div class="buttons vertical">
+                  <button type="button" id="sendOnce" class="secondary sim-only-btn">发送一次</button>
+                  <button type="button" id="sendLoop" class="primary sim-only-btn">应用字段并周期发送</button>
+                  <button type="button" id="stopOne" class="secondary sim-only-btn">停止本组测试发布</button>
+                  <button type="button" id="loadValues" class="text-button">载入后端当前字段值</button>
+                </div>
+              </div>
+              <div>
+                <div id="helpers" class="helpers"></div>
+                <form id="fields" class="fields" autocomplete="off"></form>
+                <div id="constantInfo" class="subtle constants"></div>
+              </div>
+            </div>
+          </section>
+        </details>
       </div>
     </section>
-
-    <section id="vision" class="panel">
-      <div class="panel-title">
-        <div>
-          <h2>视觉目标测试</h2>
-          <p>模拟“发现敌人”使用的 reference_valid 字段；表示目标参考有效，不等同于单纯检测到敌人。</p>
-        </div>
-        <span id="visionState" class="badge">未发送</span>
-      </div>
-      <div class="buttons">
-        <button id="visionValid" class="primary">目标有效 · true</button>
-        <button id="visionInvalid" class="secondary">目标无效 · false</button>
-        <button id="visionStop" class="secondary">停止视觉发送</button>
-      </div>
-      <p class="subtle">点击有效或无效后，以 20 Hz 持续发送；停止发送用于模拟断流。页面失联超过 3 秒或点击“停止全部测试发布”也会停止。</p>
-      <div class="message-info">rm_interfaces/msg/GimbalCmd → /qyg/input/vision_target</div>
-      <p id="visionNote" class="subtle">只有决策选择 Web 测试话题时才能发送。连续新鲜 false 满 1 秒后恢复原任务，断流保持暂停。这里的发布状态不代表底盘已停稳。</p>
-    </section>
-
-    <section id="events" class="panel">
-      <div class="panel-title">
-        <h2>发送与决策记录</h2>
-        <span class="subtle">发送记录不代表决策已经接收</span>
-      </div>
-      <ol id="eventList" class="events"><li>等待第一条记录…</li></ol>
-    </section>
-
-    <footer>QYG FLIGHT DECK // RMUL 2027 <span>PVP 巡逻 / 决策测验 / 真实裁判观测 · 独立决策反馈</span></footer>
   </main>
 </body>
 </html>

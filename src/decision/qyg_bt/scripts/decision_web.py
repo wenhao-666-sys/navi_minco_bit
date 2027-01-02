@@ -10,11 +10,17 @@ import queue
 import re
 import secrets
 import signal
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+import studio_backend
 
 import qyg_interfaces.msg as interfaces
 import rclpy
@@ -312,7 +318,48 @@ class TestPanel(Node):
                         events=list(self.events), ros_ok=rclpy.ok())
 
 
-def handler_for(panel, assets, token):
+STATIC_ROUTES = {
+    '/': ('index.html', 'text/html'),
+    '/app.js': ('app.js', 'text/javascript'),
+    '/style.css': ('style.css', 'text/css'),
+    '/bt_studio.css': ('bt_studio.css', 'text/css'),
+    '/bt_studio_model.js': ('bt_studio_model.js', 'text/javascript'),
+    '/bt_studio_xml.js': ('bt_studio_xml.js', 'text/javascript'),
+    '/bt_studio_validator.js': ('bt_studio_validator.js', 'text/javascript'),
+    '/bt_studio.js': ('bt_studio.js', 'text/javascript'),
+    **studio_backend.ROUND2_STATIC_ROUTES,
+}
+
+# 固定映射包内已验证 XML 模板，不接受任意路径参数，且仅提供只读访问。
+EDITOR_TEMPLATES = {
+    '/api/editor/templates/center': ('center', 'center.xml'),
+    '/api/editor/templates/pvp': ('pvp', 'pvp.xml'),
+}
+
+
+def resolve_package_subdir(subdir, fallback_base=None):
+    source_dir = Path(__file__).resolve().parents[1] / subdir
+    if source_dir.is_dir():
+        return source_dir
+    if fallback_base is not None:
+        candidate = Path(fallback_base) / subdir
+        if candidate.is_dir():
+            return candidate
+    try:
+        from ament_index_python.packages import get_package_share_directory
+        share_dir = Path(get_package_share_directory('qyg_bt')) / subdir
+        if share_dir.is_dir():
+            return share_dir
+    except Exception:
+        pass
+    return source_dir
+
+
+def handler_for(panel, assets, token, tree_dir=None, config_dir=None, tool_override=None):
+    resolved_tree_dir = Path(tree_dir) if tree_dir is not None else resolve_package_subdir('tree', Path(assets).parent)
+    resolved_config_dir = Path(config_dir) if config_dir is not None else resolve_package_subdir('config', Path(assets).parent)
+    package_root = resolved_tree_dir.parent
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -337,19 +384,69 @@ def handler_for(panel, assets, token):
                                      ros_domain_id=panel.context.get_domain_id()))
             elif path == '/api/state':
                 self.reply(200, panel.snapshot())
-            elif path in ('/', '/app.js', '/style.css'):
-                name = 'index.html' if path == '/' else path[1:]
-                kind = {'index.html': 'text/html', 'app.js': 'text/javascript', 'style.css': 'text/css'}[name]
-                self.reply(200, (assets / name).read_bytes(), kind + '; charset=utf-8')
+            elif path in EDITOR_TEMPLATES:
+                template_id, filename = EDITOR_TEMPLATES[path]
+                xml_path = resolved_tree_dir / filename
+                if not xml_path.is_file():
+                    self.reply(404, dict(error='未找到内置模板文件 ' + filename))
+                    return
+                self.reply(200, dict(id=template_id, filename=filename,
+                                     xml=xml_path.read_text(encoding='utf-8')))
+            elif path in studio_backend.EDITOR_CONFIG_ROUTES:
+                cfg_id, filename = studio_backend.EDITOR_CONFIG_ROUTES[path]
+                cfg_path = resolved_config_dir / filename
+                if not cfg_path.is_file():
+                    self.reply(404, dict(error='未找到内置配置文件 ' + filename))
+                    return
+                self.reply(200, dict(id=cfg_id, filename=filename,
+                                     yaml=cfg_path.read_text(encoding='utf-8')))
+            elif path in studio_backend.EDITOR_CSV_ROUTES:
+                csv_id, filename = studio_backend.EDITOR_CSV_ROUTES[path]
+                csv_path = resolved_config_dir / filename
+                if not csv_path.is_file():
+                    self.reply(404, dict(error='未找到内置巡逻 CSV 文件 ' + filename))
+                    return
+                self.reply(200, dict(id=csv_id, filename=filename,
+                                     csv=csv_path.read_text(encoding='utf-8')))
+            elif path == '/api/editor/node-model':
+                self.reply(200, studio_backend.get_node_model_payload(
+                    package_root, tool_override=tool_override))
+            elif path in STATIC_ROUTES:
+                name, kind = STATIC_ROUTES[path]
+                file_path = assets / name
+                if not file_path.is_file():
+                    self.reply(404, dict(error='未找到静态资源 ' + name))
+                    return
+                self.reply(200, file_path.read_bytes(), kind + '; charset=utf-8')
             else:
                 self.reply(404, dict(error='Not found'))
 
         def do_POST(self):
-            if urlsplit(self.path).path != '/api/publish':
+            path = urlsplit(self.path).path
+            if path not in ('/api/publish', '/api/editor/verify-cpp'):
                 self.reply(404, dict(error='Not found'))
                 return
             if not hmac.compare_digest(self.headers.get('X-QYG-Token', ''), token):
                 self.reply(403, dict(error='页面令牌无效，请刷新页面'))
+                return
+            if path == '/api/editor/verify-cpp':
+                try:
+                    length = int(self.headers.get('Content-Length', '0'))
+                    if not 0 < length <= studio_backend.MAX_PAYLOAD_BYTES * 2:
+                        raise ValueError('请求长度无效')
+                    body = json.loads(self.rfile.read(length))
+                    if not isinstance(body, dict):
+                        raise ValueError('请求必须是 JSON 对象')
+                    res = studio_backend.verify_xml_with_cpp_tool(
+                        body.get('xml', ''),
+                        csv_text=body.get('csv'),
+                        map_frame=body.get('map_frame', 'map'),
+                        package_root=package_root,
+                        tool_override=tool_override,
+                    )
+                    self.reply(200, res)
+                except (ValueError, TypeError) as error:
+                    self.reply(400, dict(ok=False, cpp_verified=False, error=str(error)))
                 return
             try:
                 length = int(self.headers.get('Content-Length', '0'))
@@ -375,15 +472,17 @@ def main():
     parser.add_argument('--vision-topic', default=VISION_TOPIC)
     parser.add_argument('--profile', choices=['center', 'pvp'], default='center')
     args, ros_args = parser.parse_known_args()
-    assets = Path(__file__).resolve().parents[1] / 'web'
-    if not assets.is_dir():
-        from ament_index_python.packages import get_package_share_directory
-        assets = Path(get_package_share_directory('qyg_bt')) / 'web'
+    assets = resolve_package_subdir('web')
+    tree_dir = resolve_package_subdir('tree')
+    config_dir = resolve_package_subdir('config')
     rclpy.init(args=ros_args)
     panel = TestPanel(args.input_source, args.vision_topic, args.profile)
     executor = SingleThreadedExecutor()
     executor.add_node(panel)
-    server = ThreadingHTTPServer((args.host, args.port), handler_for(panel, assets, secrets.token_urlsafe(24)))
+    server = ThreadingHTTPServer(
+        (args.host, args.port),
+        handler_for(panel, assets, secrets.token_urlsafe(24), tree_dir=tree_dir, config_dir=config_dir),
+    )
     server.daemon_threads = True
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

@@ -553,9 +553,11 @@ void RosInterface::publishStatus()
   } else {
     json << "null";
   }
-  json << ",\"patrol\":";
   int count = 0;
-  if (blackboard_->get<int>("patrol_count", count)) {
+  const bool has_patrol = blackboard_->get<int>("patrol_count", count);
+  json << ",\"has_patrol\":" << (has_patrol ? "true" : "false")
+       << ",\"patrol\":";
+  if (has_patrol) {
     json << "{\"csv_path\":" << jsonString(blackboard_->get<std::string>("patrol_csv_path"))
          << ",\"count\":" << count << ",\"current_point\":";
     if (count > 0) {
